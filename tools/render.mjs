@@ -14,7 +14,7 @@ const glyphOf = glyphLoader(async (p) => JSON.parse(fs.readFileSync(path.join(ro
 
 const [text = '长乐未央', style = 'zhu', out = 'seal.png', extra = '{}'] = process.argv.slice(2);
 const chars = await Promise.all([...text].filter(c => /\p{Script=Han}/u.test(c)).slice(0, 9).map(glyphOf));
-const o = { size: 1200, style, seed: 7, weight: 0.62, folds: 0.3, round: 0.4, hand: 0.5, wear: 0.35, dry: 0.4, grid: false, paper: false, ...JSON.parse(extra) };
+const o = { size: 1200, style, seed: 7, weight: 0.62, folds: 0.3, round: 0.4, flow: 0.7, hand: 0.5, wear: 0.35, dry: 0.4, grid: false, paper: false, ...JSON.parse(extra) };
 let canvas = createCanvas(10, 10);
 renderSeal(canvas, chars, o);
 if (o.paper) {

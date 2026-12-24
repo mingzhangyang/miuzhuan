@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>缪篆印章</title>
-<meta name="claude:search" content="一个生成缪篆印章的网页：输入一到九个汉字，按《说文》小篆的结构改写成横平竖直、匀满印面的缪篆，排成朱文或白文印，带刀痕、残边和印泥质感，存为透明底或宣纸底 PNG。看起来像汉印、篆刻、闲章、名章的印蜕。">
+<meta name="claude:search" content="一个生成缪篆印章的网页：输入一到九个汉字，按《说文》小篆的结构改写成方正匀满、带着篆书弧势的缪篆，排成朱文或白文印，带刀痕、残边和印泥质感，存为透明底或宣纸底 PNG。看起来像汉印、篆刻、闲章、名章的印蜕。">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fbfaf8,#141312);--ink:light-dark(#1c1a18,#eeeae4);--mute:light-dark(#6b645c,#a9a197);--line:light-dark(#e2ddd5,#2e2b28);--panel:light-dark(#ffffff,#1d1b19);--red:#b8241b;--paper:#f1ece2}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
@@ -65,7 +65,7 @@ footer a{color:inherit}
 <body>
 <header><div>
 <h1>缪篆印章</h1>
-<p>输入一到九个字。字形按《说文》小篆的结构改写成横平竖直、匀满印面的缪篆，再刻成一方印，蘸印泥钤在宣纸上。</p>
+<p>输入一到九个字。字形按《说文》小篆的结构改写成方正匀满、带着篆书弧势的缪篆，再刻成一方印，蘸印泥钤在宣纸上。</p>
 </div></header>
 <main>
 <section>
@@ -98,6 +98,7 @@ footer a{color:inherit}
     <div class="sl"><label for="weight">笔画粗细</label><input type="range" id="weight" min="0.4" max="0.8" step="0.01" value="0.62"><output for="weight"></output></div>
     <div class="sl"><label for="folds">盘曲多少</label><input type="range" id="folds" min="0" max="1" step="0.05" value="0.3"><output for="folds"></output></div>
     <div class="sl"><label for="round">转角圆度</label><input type="range" id="round" min="0" max="1" step="0.05" value="0.4"><output for="round"></output></div>
+    <div class="sl"><label for="flow">线条婉转</label><input type="range" id="flow" min="0" max="1" step="0.05" value="0.7"><output for="flow"></output></div>
     <div class="sl"><label for="hand">刀痕起伏</label><input type="range" id="hand" min="0" max="1" step="0.05" value="0.5"><output for="hand"></output></div>
     <div class="sl"><label for="wear">残损</label><input type="range" id="wear" min="0" max="1" step="0.05" value="0.35"><output for="wear"></output></div>
     <div class="sl"><label for="dry">印泥干涩</label><input type="range" id="dry" min="0" max="1" step="0.05" value="0.4"><output for="dry"></output></div>
@@ -108,7 +109,7 @@ footer a{color:inherit}
 <footer>
   <div class="how" style="max-width:1180px;margin:0 auto 20px">
     <div><b>取篆</b>从六千多个《说文》小篆字形里提取笔画的骨架和连接关系。</div>
-    <div><b>缪绕</b>每一笔改成横竖线段，转折数守恒，线与线匀开，撑满方格。</div>
+    <div><b>缪绕</b>笔画改成横竖走向，匀开撑满方格，再把小篆原有的弧度和斜势还给每一笔。</div>
     <div><b>奏刀</b>笔画两侧各有起伏，刀口斜收，边框磕碰崩残。</div>
     <div><b>钤印</b>印泥在边缘堆厚，中间随压力和纸纹浓淡不一，干处露白。</div>
   </div>
@@ -129,7 +130,7 @@ import { glyphLoader } from './glyphs.js';
     return r.json();
   });
   const makeCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
-  const SLIDERS = ['weight', 'folds', 'round', 'hand', 'wear', 'dry'];
+  const SLIDERS = ['weight', 'folds', 'round', 'flow', 'hand', 'wear', 'dry'];
   let seed = 7;
   const chars = () => [...$('txt').value].filter(c => /\p{Script=Han}/u.test(c)).slice(0, 9);
   const opts = (size) => ({

@@ -1,7 +1,8 @@
 """Runs skeleton + ortho over every Han glyph of the seal font.
 
 usage: python3 glyphs.py FONT OUT.json [chars]
-OUT maps a character to {w, h, s: strokes, bad, cost} in slot units.
+OUT maps a character to {w, h, s: strokes, o: offsets per run, bad, cost}, all
+in slot units.
 """
 import json
 import os
@@ -12,7 +13,7 @@ os.environ.setdefault('OMP_NUM_THREADS', '1')
 import numpy as np
 from fontTools.ttLib import TTFont
 
-from ortho import orthogonalise
+from ortho import offset_at, orthogonalise
 from skeleton import extract, raster
 
 
@@ -68,6 +69,19 @@ def through(strokes):
     return S
 
 
+def sway(strokes, bent):
+    """Offsets for every run: five samples, or three on short runs."""
+    out = []
+    for s in strokes:
+        r = []
+        for a, b in zip(s, s[1:]):
+            ax = 0 if abs(a[0] - b[0]) > abs(a[1] - b[1]) else 1
+            xs = np.linspace(a[ax], b[ax], 5 if abs(a[ax] - b[ax]) > 1.4 else 3)
+            r.append([round(float(v), 2) for v in offset_at(bent, ax, a[1 - ax], xs)])
+        out.append(r)
+    return out
+
+
 def one(job):
     font, ch = job
     try:
@@ -78,9 +92,11 @@ def one(job):
         o = orthogonalise(*g)
         if not o:
             return ch, None
+        s = through(o['strokes'])
         return ch, {'w': round(o['w'], 2), 'h': round(o['h'], 2), 'bad': round(o['bad'], 2),
                     'cost': round(o['cost'], 1),
-                    's': [[[round(float(x), 2), round(float(y), 2)] for x, y in s] for s in through(o['strokes'])]}
+                    's': [[[round(float(x), 2), round(float(y), 2)] for x, y in t] for t in s],
+                    'o': sway(s, o['bent'])}
     except Exception as e:
         return ch, {'err': repr(e)[:200]}
 

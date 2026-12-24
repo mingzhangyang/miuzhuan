@@ -38,8 +38,24 @@ PART = {
 }
 
 
+class Stroke(list):
+    """Corner points, plus `sway`: offsets sampled along each run."""
+    sway = None
+
+
+def stroke(pts, sway=None):
+    t = Stroke([float(p[0]), float(p[1])] for p in pts)
+    t.sway = sway
+    return t
+
+
 def G(w, h, *s):
-    return {'w': w, 'h': h, 's': [[list(map(float, p)) for p in st] for st in s]}
+    return {'w': w, 'h': h, 's': [stroke(st) for st in s]}
+
+
+def with_sway(g):
+    """Glyph from glyphs.py with its offsets attached to the strokes."""
+    return {**g, 's': [stroke(p, o) for p, o in zip(g['s'], g['o'])]}
 
 
 def frame_roof(W, H):       # 宀
@@ -101,7 +117,14 @@ def fit(g, x, y, w, h):
     sy = h / g['h'] if g['h'] > 0.05 else 0
     ox = x + (0 if sx else w / 2)
     oy = y + (0 if sy else h / 2)
-    return [[[ox + p[0] * sx, oy + p[1] * sy] for p in s] for s in g['s']]
+    out = []
+    for s in g['s']:
+        sway = getattr(s, 'sway', None)
+        if sway:                 # level runs stray in y, upright ones in x
+            sway = [[v * (sy or 1) if abs(a[0] - b[0]) > abs(a[1] - b[1]) else v * (sx or 1) for v in r]
+                    for a, b, r in zip(s, s[1:], sway)]
+        out.append(stroke([[ox + p[0] * sx, oy + p[1] * sy] for p in s], sway))
+    return out
 
 
 class Composer:
@@ -140,7 +163,7 @@ class Composer:
                 w, h = max(xs) - min(xs), max(ys) - min(ys)
                 sc = err + 0.3 * g['bad'] + 0.02 * g['cost']
                 if best is None or sc < best[0]:
-                    best = (sc, {'w': w, 'h': h, 's': [[[p[0] - min(xs), p[1] - min(ys)] for p in s] for s in keep], 'from': x})
+                    best = (sc, {'w': w, 'h': h, 's': [stroke([[p[0] - min(xs), p[1] - min(ys)] for p in s], s.sway) for s in keep], 'from': x})
         return best and best[1]
 
     def part(self, c, role):

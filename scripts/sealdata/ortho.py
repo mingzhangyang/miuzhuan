@@ -371,7 +371,7 @@ class DSU:
 
 
 class Seg:
-    __slots__ = ('ax', 'c', 'a', 'b', 'fa', 'fb', 'edge')  # ax 0: level run (c = y var, a/b = x vars low/high)
+    __slots__ = ('ax', 'c', 'a', 'b', 'fa', 'fb', 'edge', 'pts')  # ax 0: level run (c = y var, a/b = x vars low/high)
 
 
 def build(G, pick, samples):
@@ -412,6 +412,8 @@ def build(G, pick, samples):
             g = Seg()
             g.ax, g.edge = d % 2, k
             g.c = cv[i]
+            i0, i1 = int(round(s * n)), int(round(e * n))
+            g.pts = q[i0:i1 + 1] if d < 2 else q[i0:i1 + 1][::-1]
             u, v = pts[i][g.ax], pts[i + 1][g.ax]
             fu = i == 0 and G.deg(a) == 1
             fv = i == m - 1 and G.deg(b) == 1
@@ -663,6 +665,133 @@ def reach_out(segs, pos, W):
                     pos[ax][v] = lim
 
 
+GRID = 0.5     # slots between offset samples
+KEEP = 0.86    # lines may lean towards each other until this far apart
+SWAY = 0.62    # largest offset, in slots
+
+
+def bend(segs, pos, W):
+    """How far each line should stray from dead straight.
+
+    The small-seal curve each run came from is kept as an offset along the run,
+    limited in size and slope. Neighbouring lines are solved together, so they
+    lean and bow side by side without running into each other.
+    Returns {(axis, line position): (positions, offsets)} per line.
+    """
+    out = {}
+    for ax in (0, 1):                      # ax: direction the lines run in
+        o = 1 - ax
+        allp = np.vstack([g.pts for g in segs])
+        span = np.ptp(allp[:, o])
+        sc = W[o] / span if span > U else 1 / U
+        sc = min(sc, 1 / 14)
+        n = int(np.ceil(W[ax] / GRID)) + 1
+        X = np.arange(n) * GRID
+        lines = {}
+        for g in segs:
+            if g.ax == ax:
+                lines.setdefault(g.c, []).append(g)
+        ids = sorted(lines)
+        if not ids:
+            continue
+        N = len(ids) * n
+        H = np.zeros((N, N))
+        q = np.zeros(N)
+        cover = {}
+        for li, c in enumerate(ids):
+            gs = lines[c]
+            xs, dev, wt = [], [], []
+            for g in gs:
+                a, b = pos[ax][g.a], pos[ax][g.b]
+                m = len(g.pts)
+                xs.append(np.linspace(a, b, m))
+                dev.append(g.pts[:, o] * sc)
+                wt.append(np.full(m, max(b - a, 0.3) / m))
+            xs, dev, wt = map(np.concatenate, (xs, dev, wt))
+            dev = dev - np.average(dev, weights=wt)
+            dev = SWAY * np.tanh(dev / SWAY)
+            cover[c] = (xs.min() - 0.3, xs.max() + 0.3)
+            k = np.clip((xs / GRID).astype(int), 0, n - 2)
+            f = xs / GRID - k
+            for kk, ff, dd, ww in zip(k, f, dev, wt):
+                i, j = li * n + kk, li * n + kk + 1
+                H[i, i] += ww * (1 - ff) ** 2
+                H[j, j] += ww * ff ** 2
+                H[i, j] += ww * ff * (1 - ff)
+                H[j, i] += ww * ff * (1 - ff)
+                q[i] -= ww * (1 - ff) * dd
+                q[j] -= ww * ff * dd
+            for t in range(1, n - 1):      # stiffness
+                v = np.zeros(3) + [1, -2, 1]
+                r = [li * n + t - 1, li * n + t, li * n + t + 1]
+                H[np.ix_(r, r)] += 0.5 * np.outer(v, v)
+        H[np.arange(N), np.arange(N)] += 0.02
+        I, J, V, lo, hi = [], [], [], [], []
+
+        def con(row, l, h):
+            for j, v in row:
+                I.append(len(lo)); J.append(j); V.append(v)
+            lo.append(l); hi.append(h)
+
+        for li, c in enumerate(ids):
+            y = pos[o][c]
+            a0, a1 = cover[c]
+            for t in range(n):
+                i = li * n + t
+                inn = a0 <= X[t] <= a1
+                con([(i, 1)], max(-SWAY, -y - 0.05) if inn else -2, min(SWAY, W[o] - y + 0.05) if inn else 2)
+                if t:
+                    con([(i, 1), (i - 1, -1)], -0.5 * GRID, 0.5 * GRID)
+            for lj, d in enumerate(ids):
+                z = pos[o][d]
+                if d == c or not (y < z or (y == z and li < lj)):
+                    continue
+                b0, b1 = cover[d]
+                gap = z - y
+                if gap > 2.6 or gap < 0.3:
+                    continue
+                for t in range(n):
+                    if max(a0, b0) <= X[t] <= min(a1, b1):
+                        i, j = li * n + t, lj * n + t
+                        con([(j, 1), (i, -1)], -max(0.0, gap - KEEP), np.inf)
+                        w = 0.35 * GRID / gap ** 2
+                        H[i, i] += w; H[j, j] += w; H[i, j] -= w; H[j, i] -= w
+            for g in segs:                 # loose ends pointing at this line
+                if g.ax != o:
+                    continue
+                x = pos[ax][g.c]
+                if not a0 <= x <= a1:
+                    continue
+                t = min(n - 1, int(round(x / GRID)))
+                for free, e in ((g.fa, g.a), (g.fb, g.b)):
+                    r = pos[o][e] - y
+                    if free and 0.3 < abs(r) < 2:
+                        lim = max(0.0, abs(r) - KEEP)
+                        con([(li * n + t, 1)], -lim if r < 0 else -2, lim if r > 0 else 2)
+        A = sparse.csc_matrix((V, (I, J)), shape=(len(lo), N))
+        m = osqp.OSQP()
+        m.setup(sparse.triu(sparse.csc_matrix(H)).tocsc(), q, A, np.array(lo), np.array(hi), verbose=False,
+                eps_abs=2e-3, eps_rel=2e-3, max_iter=2000)
+        x = m.solve(raise_error=False).x
+        if x is None or not np.isfinite(x).all():
+            continue
+        for li, c in enumerate(ids):
+            out[ax, round(float(pos[o][c]), 3), cover[c]] = (X, np.clip(x[li * n:(li + 1) * n], -SWAY, SWAY))
+    return out
+
+
+def offset_at(bent, ax, c, xs):
+    """Offsets of the line at `c` (running along ax), sampled at xs."""
+    mid = float(np.mean(xs))
+    best = None
+    for (a, y, cv), f in bent.items():
+        if a == ax and abs(y - c) < 0.02:
+            d = max(cv[0] - mid, mid - cv[1], 0)
+            if best is None or d < best[0]:
+                best = (d, f)
+    return np.interp(xs, *best[1]) if best else np.zeros(len(xs))
+
+
 def orthogonalise(G, R):
     split_nodes(G, R)
     c = choose(G)
@@ -674,5 +803,6 @@ def orthogonalise(G, R):
     if r is None:
         return None
     pos, W, bad = r
+    bent = bend(segs, pos, W)
     strokes = [np.array([(pos[0][x], pos[1][y]) for x, y in pts]) for _, pts in poly]
-    return {'strokes': strokes, 'w': W[0], 'h': W[1], 'bad': bad, 'cost': cost, 'segs': segs, 'pos': pos}
+    return {'strokes': strokes, 'w': W[0], 'h': W[1], 'bad': bad, 'cost': cost, 'bent': bent}

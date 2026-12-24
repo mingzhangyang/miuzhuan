@@ -5,7 +5,13 @@ usage: python3 build.py GLYPHS.json OPENCC_DATA_DIR MMAH_DICTIONARY.txt KAISHU_D
 Each file maps a character to one of
   "長"                         another character's glyph
   "=箕"                        the same, but a customary loan worth telling the user
-  [w, h, [x, y, ...], ...]    a glyph; tenths of a slot, one list per stroke
+  [w, h, [x, y, ..., "MMN.."], ...]
+                              a glyph; tenths of a slot, one list per stroke. The
+                              string holds how far each run strays from straight:
+                              five letters per run (three when it is 1.4 slots or
+                              shorter), M = 0, one letter = 0.06 slot. Left out
+                              when unknown or all zero; glyphs.js then bends
+                              corners by rule.
   [w, h, ..., "人+爾"]         the same, put together from components
 """
 import glob
@@ -13,21 +19,56 @@ import json
 import os
 import sys
 
-from compose import HAND, SUBST, Composer, load_decomp, load_trad
+from compose import HAND, SUBST, Composer, load_decomp, load_trad, stroke, with_sway
 
 NB = 64
+
+
+def ring(s):
+    """A closed stroke starts at a corner, not half way along a side."""
+    if len(s) < 5 or abs(s[0][0] - s[-1][0]) + abs(s[0][1] - s[-1][1]) > 0.02:
+        return s
+    lvl = [abs(a[0] - b[0]) > abs(a[1] - b[1]) for a, b in zip(s, s[1:])]
+    if lvl[0] != lvl[-1]:
+        return s
+    way = None
+    if getattr(s, 'sway', None):
+        a, b = s.sway[-1], s.sway[0]
+        ax = 0 if lvl[0] else 1
+        la, lb = abs(s[-1][ax] - s[-2][ax]), abs(s[1][ax] - s[0][ax])
+        at = [la * i / (len(a) - 1) for i in range(len(a))] + [la + lb * i / (len(b) - 1) for i in range(1, len(b))]
+        val, tot = a + b[1:], la + lb
+        way = []
+        for i in range(5):
+            t = tot * i / 4
+            k = min(max(0, sum(x <= t for x in at) - 1), len(at) - 2)
+            u = (t - at[k]) / max(at[k + 1] - at[k], 1e-6)
+            way.append(val[k] + (val[k + 1] - val[k]) * min(1, max(0, u)))
+        way = list(s.sway[1:-1]) + [way]
+    return stroke(list(s[1:-1]) + [s[1]], way)
 
 
 def pack(g):
     out = [round(g['w'] * 10), round(g['h'] * 10)]
     for s in g['s']:
-        f = []
-        for x, y in s:
+        s = ring(s)
+        sway_of = getattr(s, 'sway', None)
+        f, sway = [], ''
+        for i, (x, y) in enumerate(s):
             q = [round(x * 10), round(y * 10)]
-            if f[-2:] != q:
-                f += q
+            if f[-2:] == q:
+                continue
+            if f:
+                n = 5 if max(abs(q[0] - f[-2]), abs(q[1] - f[-1])) > 14 else 3
+                r = sway_of[i - 1] if sway_of else [0, 0]
+                for t in range(n):
+                    u = t / (n - 1) * (len(r) - 1)
+                    k = min(int(u), max(0, len(r) - 2))
+                    v = r[k] + (r[min(k + 1, len(r) - 1)] - r[k]) * (u - k)
+                    sway += chr(77 + max(-12, min(12, round(v / 0.06))))
+            f += q
         if len(f) >= 4:
-            out.append(f)
+            out.append(f + [sway] if sway.strip('M') else f)
     return out
 
 
@@ -38,7 +79,7 @@ def ok(g):
 def main():
     glyphs, cc, mm, ka, out = sys.argv[1:6]
     raw = json.load(open(glyphs))
-    font = {c: g for c, g in raw.items() if ok(g)}
+    font = {c: with_sway(g) for c, g in raw.items() if ok(g)}
     trad = load_trad(cc)
     comp = Composer(font, load_decomp(mm), trad)
     want = set(font) | set(trad) | set(SUBST)

@@ -90,20 +90,29 @@ function arrange(chars, o, spec) {
   let k = 0;
   const cols = spec.map(rows => Array.from({ length: rows }, () => k++));
   const margin = P * 0.045;
+  // no two characters get quite the same room, and their edges don't line up
+  // to a ruler; a carved grid keeps its rows level
+  const R = rng((o.seed || 1) * 59 + 5), ease = (o.hand ?? 0.5) * (o.flow ?? 0.7);
+  const wide = cols.map(() => 1 + 0.2 * ease * (R() * 2 - 1)), tall = list.map(() => 1 + (grid ? 0 : 0.34) * ease * (R() * 2 - 1));
+  const slack = list.map(() => [R(), R(), R(), R()].map(v => (grid ? 0.25 : 0.42) * ease * v));
   const build = (S, w) => {
     const fw = zhu ? w * (o.border ?? 1.1) : 0;
     const gap = S - w;
     // 朱文: frame, one gap, strokes. 白文: a red rim about as wide as a gap and a half.
     const edge = margin + (zhu ? fw + gap * 1.15 : gap * 1.5 + P * 0.006 + (grid ? S * 0.85 : 0)) + w / 2;
     const inner = P - 2 * edge, gut = grid ? S * 1.9 : S * 1.12;
-    const cws = share(cols.map(ids => Math.max(...ids.map(i => need[i].x))), inner - gut * (cols.length - 1), 1.7);
+    const cws = share(cols.map((ids, c) => wide[c] * Math.max(...ids.map(i => need[i].x))), inner - gut * (cols.length - 1), 1.7);
     const cells = [];
     let xr = edge + inner;
     cols.forEach((ids, ci) => {
       const cw = cws[ci], x = xr - cw;
-      const hs = share(ids.map(i => need[i].y), inner - gut * (ids.length - 1), 1.9);
+      const hs = share(ids.map(i => need[i].y * tall[i]), inner - gut * (ids.length - 1), 1.9);
       let y = edge;
-      ids.forEach((i, ri) => { cells[i] = { x, y, w: cw, h: hs[ri], col: ci, row: ri }; y += hs[ri] + gut; });
+      ids.forEach((i, ri) => {
+        const [l, r, t, b] = slack[i].map(v => v * S);
+        cells[i] = { x: x + l, y: y + t, w: cw - l - r, h: hs[ri] - t - b, col: ci, row: ri };
+        y += hs[ri] + gut;
+      });
       xr = x - gut;
     });
     return { cells, fw, edge, gut, inner };
@@ -127,7 +136,14 @@ function arrange(chars, o, spec) {
     // open characters are cut a little bolder, as on Han seals
     const wc = w * mix(1, own / S, zhu ? 0.35 : 0.55);
     const X = v => r.x + (g.w > 0.01 ? v / g.w : 0.5) * r.w, Y = v => r.y + (g.h > 0.01 ? v / g.h : 0.5) * r.h;
-    const polys = g.s.map(s => s.map(p => [X(p[0]), Y(p[1])]));
+    // the small-seal bends come back in proportion to o.flow
+    const sx = g.w > 0.01 ? r.w / g.w : S, sy = g.h > 0.01 ? r.h / g.h : S;
+    const top = Math.min(1.25 * Math.min(sx, sy), 1.7 * S), flow = o.flow ?? 0.7;
+    const polys = g.s.map(s => {
+      const p = s.map(q => [X(q[0]), Y(q[1])]);
+      p.off = runs([s]).map((q, k) => (s.sway ? s.sway[k] : [0, 0]).map(v => v * flow * Math.min(isLevel(q) ? sy : sx, top)));
+      return p;
+    });
     return { ch: c.ch, cell: r, polys, S: Sc, w: wc, fold: Math.max(Sc, own * 0.8) };
   });
   return { P, zhu, S, w, items, ...geo, margin, grid, cols };
@@ -140,9 +156,10 @@ function boxDist(px, py, a, b) {
   return Math.hypot(Math.max(x0 - px, 0, px - x1), Math.max(y0 - py, 0, py - y1));
 }
 
+const isLevel = q => Math.abs(q.a[1] - q.b[1]) < Math.abs(q.a[0] - q.b[0]);
 const runs = polys => {
   const L = [];
-  polys.forEach((s, k) => { for (let i = 0; i < s.length - 1; i++) L.push({ k, i, a: s[i], b: s[i + 1] }); });
+  polys.forEach((s, k) => { for (let i = 0; i < s.length - 1; i++) L.push({ k, i, a: s[i], b: s[i + 1], off: s.off && s.off[i] }); });
   return L;
 };
 
@@ -150,7 +167,7 @@ const runs = polys => {
 // into the emptiest space beside them.
 function foldChar(polys, r, S, density, rand) {
   if (density <= 0.01) return polys;
-  polys = polys.map(s => s.map(p => p.slice()));
+  polys = polys.map(s => { const t = s.map(p => p.slice()); t.off = s.off.slice(); return t; });
   const g = S / 3, minD = S * 0.9;
   const inside = (x, y) => x > r.x - 1 && x < r.x + r.w + 1 && y > r.y - 1 && y < r.y + r.h + 1;
   const free = (L, P, d, skip, extra) => {
@@ -204,89 +221,136 @@ function foldChar(polys, r, S, density, rand) {
     });
     if (!best) break;
     const s = polys[best.k];
-    if (best.atEnd) s.push(...best.path); else s.unshift(...best.path.reverse());
+    const flat = best.path.map(() => [0, 0]);
+    if (best.atEnd) { s.push(...best.path); s.off.push(...flat); } else { s.unshift(...best.path.reverse()); s.off.unshift(...flat); }
   }
   return polys;
 }
 
 // ---- strokes as distance-field pieces ---------------------------------------
 
-// Every run becomes a box with its own half-width on each side; corners become
-// arcs. Sides next to open space are cut wider so the gaps stay even.
+const LUT = 32;
+const lutAt = (T, u) => { const v = clamp(u, 0, 1) * LUT, i = Math.min(LUT - 1, v | 0); return T[i] + (T[i + 1] - T[i]) * (v - i); };
+
+// Every run becomes a band around a bent centre line, with its own half-width
+// on each side; corners become arcs. Sides next to open space are cut wider so
+// the gaps stay even. Ends that rest on another line follow that line's bend.
 function pieces(L, o) {
   const out = [], all = [];
   const R = rng((o.seed || 1) * 97 + 3), hand = o.hand ?? 0.5, swell = o.swell ?? (L.zhu ? 0.35 : 0.8);
-  L.items.forEach((it, ii) => runs(it.polys).forEach(q => {
-    const lvl = Math.abs(q.a[1] - q.b[1]) < Math.abs(q.a[0] - q.b[0]);
-    all.push({ ...q, ii, it, lvl, x0: Math.min(q.a[0], q.b[0]), x1: Math.max(q.a[0], q.b[0]), y0: Math.min(q.a[1], q.b[1]), y1: Math.max(q.a[1], q.b[1]) });
+  const sgn = () => R() * 2 - 1;
+  L.items.forEach((it, ii) => it.polys.forEach((s, k) => {
+    const n = s.length, len = i => Math.hypot(s[i + 1][0] - s[i][0], s[i + 1][1] - s[i][1]);
+    const loop = n > 4 && Math.hypot(s[0][0] - s[n - 1][0], s[0][1] - s[n - 1][1]) < 0.5;
+    const rad = Array(n).fill(0), want = (o.round ?? 0.4) * it.S * 0.95;
+    for (let i = loop ? 0 : 1; i < n - 1; i++) {
+      const p = i || n - 1;
+      rad[i] = Math.min(want * (1 + 0.35 * hand * sgn()), len(p - 1) * (!loop && i === 1 ? 0.9 : 0.46), len(i) * (!loop && i === n - 2 ? 0.9 : 0.46));
+    }
+    if (loop) rad[n - 1] = rad[0];
+    const mine = runs([s]).map((q, i) => {
+      const lvl = isLevel(q), rev = lvl ? q.b[0] < q.a[0] : q.b[1] < q.a[1];
+      const inA = i > 0 || loop, inB = i < n - 2 || loop;
+      const [lo, hi] = rev ? [q.b, q.a] : [q.a, q.b], src = q.off && q.off.length > 1 ? (rev ? q.off.slice().reverse() : q.off) : [0, 0];
+      const ax = lvl ? 0 : 1, a = lo[ax], b = hi[ax], l = Math.max(b - a, 1);
+      // the hand's own lean, bow and wave on top of the glyph's bend
+      const k1 = Math.min(1, l / (2.4 * it.S)) * hand * it.S, lean = 0.115 * sgn() * k1, bow = 0.1 * sgn() * k1, wave = 0.05 * sgn() * k1, ph = R();
+      const r0 = (rev ? (inB ? rad[i + 1] : 0) : (inA ? rad[i] : 0)) / l, r1 = (rev ? (inA ? rad[i] : 0) : (inB ? rad[i + 1] : 0)) / l;
+      let T = new Float32Array(LUT + 1);
+      const m = src.length - 1;
+      for (let j = 0; j <= LUT; j++) {
+        const u = clamp(j / LUT, r0, 1 - r1), v = u * m, c = Math.min(m - 1, v | 0), f = v - c;
+        const p1 = src[c], p2 = src[c + 1], p0 = c ? src[c - 1] : 2 * p1 - p2, p3 = c + 2 <= m ? src[c + 2] : 2 * p2 - p1;
+        T[j] = p1 + 0.5 * f * (p2 - p0 + f * (2 * p0 - 5 * p1 + 4 * p2 - p3 + f * (3 * (p1 - p2) + p3 - p0)))
+          + lean * (2 * u - 1) + bow * (4 * u * (1 - u) - 0.67) + wave * Math.sin(6.283 * (u * 1.4 + ph));
+      }
+      for (let t = 0; t < 2; t++) T = T.map((v, j) => (j && j < LUT ? (T[j - 1] + 2 * v + T[j + 1]) / 4 : v));
+      const sw = new Float32Array(LUT + 1), p1 = R() * 6.28, p2 = R() * 6.28, waist = -0.05 + 0.1 * sgn();
+      for (let j = 0; j <= LUT; j++) {
+        const u = j / LUT, fade = Math.min(1, (rev ? inB : inA) ? u * 5 : 1, (rev ? inA : inB) ? (1 - u) * 5 : 1);
+        sw[j] = 1 + hand * fade * (0.09 * Math.sin(u * 5.1 * Math.min(2, l / (4 * it.S) + 0.5) + p1) + 0.05 * Math.sin(u * 13 + p2) + waist * 4 * u * (1 - u));
+      }
+      return { ...q, k, ii, it, lvl, rev, T, sw, n, loop, a0: a, b0: b, c: lvl ? lo[1] : lo[0], ax,
+        x0: Math.min(q.a[0], q.b[0]), x1: Math.max(q.a[0], q.b[0]), y0: Math.min(q.a[1], q.b[1]), y1: Math.max(q.a[1], q.b[1]) };
+    });
+    mine.rad = rad;
+    all.push(...mine);
+    (it.runs ??= []).push(mine);
   }));
+  const offAt = (q, v) => lutAt(q.T, (v - q.a0) / Math.max(q.b0 - q.a0, 1));
   const lo = L.edge - L.w / 2, hi = L.P - lo;
+  // where each run ends once its neighbours have bent
+  const rest = (E, q) => {
+    let best = null, bd = 1;
+    for (const t of all) {
+      if (t.ii !== q.ii || t === q || (t.k === q.k && Math.abs(t.i - q.i) < 2) || t.lvl === q.lvl) continue;
+      const d = boxDist(E[0], E[1], t.a, t.b);
+      if (d < bd) { bd = d; best = t; }
+    }
+    if (best) return best;
+    return all.find(t => t.ii === q.ii && t !== q && t.k !== q.k && boxDist(E[0], E[1], t.a, t.b) < 1) || null;
+  };
+  for (const it of L.items) for (const mine of it.runs || []) mine.forEach((q, i) => {
+    const h = it.w / 2, last = mine.length - 1;
+    const end = (E, first) => {
+      const nb = first ? (i ? mine[i - 1] : q.loop ? mine[last] : null) : (i < last ? mine[i + 1] : q.loop ? mine[0] : null);
+      if (nb) {
+        const r = mine.rad[first ? i : i + 1], O = first ? (i ? mine[i - 1].a : mine[last].a) : (i < last ? mine[i + 1].b : mine[0].b), j = q.lvl ? 1 : 0;
+        return { shift: offAt(nb, E[nb.ax]), ext: -r, cut: 0, open: false, joint: r >= 0.5, r, in: Math.sign(O[j] - E[j]) };
+      }
+      const t = rest(E, q);
+      if (t) return { shift: t.lvl === q.lvl ? 0 : offAt(t, E[t.ax]), ext: 0, cut: 0, open: false };
+      return { shift: hand * 0.1 * it.S * sgn(), ext: h * mix(0.8, 1.05, R()), cut: hand * 0.36 * sgn(), open: true };
+    };
+    let e0 = end(q.a, true), e1 = end(q.b, false);
+    if (q.rev) [e0, e1] = [e1, e0];
+    if (e0.open && e1.open) e1.cut = 0.4 * e1.cut - 0.6 * e0.cut;   // one lean of the knife, not a wedge
+    q.e0 = e0; q.e1 = e1;
+  });
   for (const q of all) {
     const w = q.it.w, h = w / 2, gap = L.S - L.w, cap = h * (1 + swell), sides = [];
     for (const sg of [-1, 1]) {
-      const c = q.lvl ? q.y0 : q.x0, a0 = q.lvl ? q.x0 : q.y0, a1 = q.lvl ? q.x1 : q.y1;
       let room = cap;
-      const wall = sg > 0 ? hi - c : c - lo;
-      room = Math.min(room, Math.max(wall, h));
+      for (let j = 0; j <= 4; j++) { const y = q.c + q.T[j * LUT / 4]; room = Math.min(room, Math.max(sg > 0 ? hi - y : y - lo, h * 0.94)); }
+      if (L.grid) {                  // keep clear of the carved grid
+        const c = q.it.cell, reach = L.gut / 2 - L.w * 0.3 - gap * 0.7;
+        for (let j = 0; j <= 4; j++) {
+          const y = q.c + q.T[j * LUT / 4], far = q.lvl ? (sg > 0 ? c.y + c.h : c.y) : (sg > 0 ? c.x + c.w : c.x);
+          room = Math.min(room, Math.max(h * 0.86, sg * (far - y) + reach));
+        }
+      }
       for (const t of all) {
         if (t === q) continue;
         const b0 = q.lvl ? t.x0 : t.y0, b1 = q.lvl ? t.x1 : t.y1;
-        if (Math.min(a1, b1) - Math.max(a0, b0) < (t.lvl === q.lvl ? -h : -h * 0.6)) continue;
-        const near = q.lvl ? (sg > 0 ? t.y0 - c : c - t.y1) : (sg > 0 ? t.x0 - c : c - t.x1);
+        const from = Math.max(q.a0, b0), to = Math.min(q.b0, b1);
+        if (to - from < (t.lvl === q.lvl ? -h : -h * 0.6)) continue;
+        const near = q.lvl ? (sg > 0 ? t.y0 - q.c : q.c - t.y1) : (sg > 0 ? t.x0 - q.c : q.c - t.x1);
         if (near < 1) continue;      // touches or crosses us
-        if (t.lvl === q.lvl) room = Math.min(room, Math.max(h * 0.9, (near - gap) / 2));
-        else room = Math.min(room, Math.max(h * 0.9, near - gap - t.it.w / 2));
+        if (t.lvl === q.lvl) {
+          let d = Infinity;
+          for (let j = 0; j <= 4; j++) { const v = from + (to - from) * j / 4; d = Math.min(d, near + sg * (offAt(t, v) - offAt(q, v))); }
+          room = Math.min(room, Math.max(h * 0.86, (d - gap) / 2));
+        } else room = Math.min(room, Math.max(h * 0.86, near - sg * offAt(q, t.c) - gap - t.it.w / 2));
       }
-      sides.push(room * (1 + hand * 0.09 * (R() * 2 - 1)));
+      sides.push(room * (1 + hand * 0.12 * sgn()));
     }
     q.side = sides;
   }
-  const touch = (E, k, ii) => {
-    for (const t of all) {
-      if (t.ii !== ii || t.k === k) continue;
-      if (boxDist(E[0], E[1], t.a, t.b) < 1) return true;
-    }
-    return false;
-  };
-  for (const it of L.items) {
-    const ii = L.items.indexOf(it);
-    it.polys.forEach((s, k) => {
-      const mine = all.filter(q => q.ii === ii && q.k === k);
-      const rad = [];
-      for (let i = 1; i < s.length - 1; i++) {
-        const a = Math.hypot(s[i][0] - s[i - 1][0], s[i][1] - s[i - 1][1]), b = Math.hypot(s[i][0] - s[i + 1][0], s[i][1] - s[i + 1][1]);
-        rad[i] = Math.min((o.round ?? 0.4) * it.S * 0.95, a * (i === 1 ? 0.95 : 0.48), b * (i === s.length - 2 ? 0.95 : 0.48));
-      }
-      mine.forEach((q, i) => {
-        const dir = q.lvl ? Math.sign(q.b[0] - q.a[0]) : Math.sign(q.b[1] - q.a[1]);
-        const len = q.lvl ? q.x1 - q.x0 : q.y1 - q.y0, h = it.w / 2;
-        const end = (at, first) => {
-          const inner = first ? i > 0 : i < mine.length - 1;
-          if (inner) {
-            const j = first ? i : i + 1, o2 = first ? s[j - 1] : s[j + 1], ax = q.lvl ? 1 : 0;
-            return { ext: -rad[j], cut: 0, open: false, joint: rad[j] >= 0.5, r: rad[j], in: Math.sign(o2[ax] - s[j][ax]) };
-          }
-          return touch(at, k, ii) ? { ext: 0, cut: 0, open: false }
-            : { ext: h * mix(0.85, 1.1, R()), cut: hand * 0.32 * (R() * 2 - 1), open: true };
-        };
-        let e0 = end(q.a, true), e1 = end(q.b, false);
-        if (dir < 0) [e0, e1] = [e1, e0];
-        out.push({ t: 0, lvl: q.lvl, c: q.lvl ? q.y0 : q.x0, a: q.lvl ? q.x0 : q.y0, b: q.lvl ? q.x1 : q.y1,
-          s0: q.side[0], s1: q.side[1], e0, e1, tw: hand * 0.12 * h * (R() * 2 - 1), len });
-        if (i < mine.length - 1) {
-          const n = mine[i + 1], C = s[i + 1], r = rad[i + 1];
-          if (r < 0.5) return;
-          const A = s[i], B = s[i + 2];
-          const ux = Math.sign(A[0] - C[0]) || Math.sign(B[0] - C[0]), uy = Math.sign(A[1] - C[1]) || Math.sign(B[1] - C[1]);
-          // width outside / inside the bend, blended between the two runs
-          const so = p => (p.lvl ? (uy > 0 ? p.side[0] : p.side[1]) : (ux > 0 ? p.side[0] : p.side[1]));
-          const si = p => (p.lvl ? (uy > 0 ? p.side[1] : p.side[0]) : (ux > 0 ? p.side[1] : p.side[0]));
-          const [H, V] = q.lvl ? [q, n] : [n, q];
-          out.push({ t: 1, cx: C[0] + ux * r, cy: C[1] + uy * r, r, ux, uy, oh: so(H), ov: so(V), ih: si(H), iv: si(V) });
-        }
-      });
-    });
-  }
+  for (const it of L.items) for (const mine of it.runs || []) mine.forEach((q, i) => {
+    const { e0, e1 } = q;
+    out.push({ t: 0, lvl: q.lvl, c: q.c, a: q.a0 + e0.shift, b: q.b0 + e1.shift, T: q.T, sw: q.sw, s0: q.side[0], s1: q.side[1], e0, e1,
+      tw: e0.open && e1.open ? hand * 0.14 * sgn() * Math.min(1, (q.b0 - q.a0) / (5 * q.it.w)) : 0 });
+    const n = i < mine.length - 1 ? mine[i + 1] : q.loop ? mine[0] : null, r = mine.rad[i + 1];
+    if (!n || r < 0.5) return;
+    const C = q.b, A = q.a, B = n.b;
+    const [H, V] = q.lvl ? [q, n] : [n, q];
+    const ux = Math.sign(A[0] - C[0]) || Math.sign(B[0] - C[0]), uy = Math.sign(A[1] - C[1]) || Math.sign(B[1] - C[1]);
+    // width outside / inside the bend, blended between the two runs
+    const so = p => (p.lvl ? (uy > 0 ? p.side[0] : p.side[1]) : (ux > 0 ? p.side[0] : p.side[1]));
+    const si = p => (p.lvl ? (uy > 0 ? p.side[1] : p.side[0]) : (ux > 0 ? p.side[1] : p.side[0]));
+    const x = C[0] + offAt(V, C[1]), y = C[1] + offAt(H, C[0]);
+    out.push({ t: 1, cx: x + ux * r, cy: y + uy * r, r, ux, uy, oh: so(H), ov: so(V), ih: si(H), iv: si(V) });
+  });
   return out;
 }
 
@@ -296,10 +360,11 @@ function strokeField(L, o, WX, WY) {
   const kr = L.w * 0.5 * clamp(o.round ?? 0.4, 0, 1) * 0.7;   // softness of the cut ends' corners
   const fil = L.w * 0.16 * (0.4 + (o.round ?? 0.4));          // fillet where strokes meet
   for (const p of pieces(L, o)) {
-    let bx0, bx1, by0, by1;
+    let bx0, bx1, by0, by1, bend = 0;
     const pad = 14 + L.S * 0.6;
     if (p.t === 0) {
-      const a = p.a - Math.max(p.e0.ext, 0) - pad, b = p.b + Math.max(p.e1.ext, 0) + pad, c0 = p.c - p.s0 - pad, c1 = p.c + p.s1 + pad;
+      for (const v of p.T) bend = Math.max(bend, Math.abs(v));
+      const a = p.a - Math.max(p.e0.ext, 0) - pad, b = p.b + Math.max(p.e1.ext, 0) + pad, c0 = p.c - p.s0 - pad - bend, c1 = p.c + p.s1 + pad + bend;
       [bx0, bx1, by0, by1] = p.lvl ? [a, b, c0, c1] : [c0, c1, a, b];
     } else {
       const m = Math.max(p.oh, p.ov) + pad;
@@ -311,29 +376,33 @@ function strokeField(L, o, WX, WY) {
     bx1 = Math.min(P - 1, Math.ceil(bx1)); by1 = Math.min(P - 1, Math.ceil(by1));
     const mid = (p.s0 + p.s1) / 2, cc = p.c + (p.s1 - p.s0) / 2;
     const la = p.t === 0 ? p.a - p.e0.ext : 0, lb = p.t === 0 ? p.b + p.e1.ext : 0;
-    const half = (lb - la) / 2, lm = (la + lb) / 2;
+    const half = (lb - la) / 2, lm = (la + lb) / 2, per = p.t === 0 ? LUT / Math.max(p.b - p.a, 1) : 0;
+    if (p.t === 0 && half <= 0) continue;
     for (let y = by0; y <= by1; y++) for (let x = bx0; x <= bx1; x++) {
       const k = y * P + x, u = WX[k], v = WY[k];
       let d;
       if (p.t === 0) {
-        const s = p.lvl ? u : v, t = (p.lvl ? v : u) - cc;
-        if (half <= 0) continue;
-        const at = s - lm, hw = mid + p.tw * at / half;
-        const E = at < 0 ? p.e0 : p.e1, cut = E.cut, open = E.open;
+        const s = p.lvl ? u : v, q = (s - p.a) * per, i = q < 0 ? 0 : q >= LUT ? LUT - 1 : q | 0, f = clamp(q - i, 0, 1);
+        const slope = (p.T[i + 1] - p.T[i]) * per, cs = 1 / Math.sqrt(1 + slope * slope);
+        // past the end the band runs on straight
+        const t = (p.lvl ? v : u) - cc - p.T[i] - (q - i) * (q < 0 || q > LUT ? 1 : 0) * (p.T[i + 1] - p.T[i]) - (q < 0 || q > LUT ? 0 : f * (p.T[i + 1] - p.T[i]));
+        const at = s - lm, hw = mid * (p.sw[i] + (p.sw[i + 1] - p.sw[i]) * f) * (1 + p.tw * at / half);
+        const E = at < 0 ? p.e0 : p.e1;
         if (E.joint) {
           // inside the bend, a run wider than the arc reaches the corner itself
-          const lat = (p.lvl ? v : u) - p.c;
-          if (Math.abs(at) > half + (lat * E.in > E.r - 0.75 ? E.r : 0.75)) continue;
-          const j = hw - Math.abs(t);
-          if (j > F[k]) F[k] = F[k] <= -900 ? j : Math.max(F[k], j);
+          const lat = t + (p.s1 - p.s0) / 2;
+          if (Math.abs(at) > half + (lat * E.in > E.r - 3 ? E.r : 0.75)) continue;
+          const j = (hw - Math.abs(t)) * cs;
+          if (j > F[k]) F[k] = j;
           continue;
         }
-        const kk = open ? Math.min(kr, hw * 0.9) : 0;
-        const ex = Math.abs(at) + cut * t - half + kk, ey = Math.abs(t) - hw + kk;
+        const kk = E.open ? Math.min(kr, hw * 0.9) : 0;
+        const ex = (Math.abs(at) + (at < 0 ? -slope : slope) * t) * cs + E.cut * t - half * cs + kk, ey = (Math.abs(t) - hw) * cs + kk;
         d = kk - (ex > 0 && ey > 0 ? Math.sqrt(ex * ex + ey * ey) : Math.max(ex, ey));
       } else {
-        const du = (p.cx - u) * p.ux, dv = (p.cy - v) * p.uy;   // both positive in the arc's quadrant
-        if (du < -0.75 || dv < -0.75) continue;
+        let du = (p.cx - u) * p.ux, dv = (p.cy - v) * p.uy;     // both positive in the arc's quadrant
+        if (du < -2.5 || dv < -2.5) continue;
+        du = Math.max(du, 0); dv = Math.max(dv, 0);             // a little straight overlap past it
         const rr = Math.sqrt(du * du + dv * dv) || 1, th = clamp(du / rr, 0, 1);  // 1 at the upright run
         const m = th * th, ho = p.oh + (p.ov - p.oh) * m, hi = p.ih + (p.iv - p.ih) * m;
         d = Math.min(p.r + ho - rr, rr - (p.r - hi));
@@ -352,6 +421,23 @@ function strokeField(L, o, WX, WY) {
 function roundBox(x, y, c, h, r) {
   const dx = Math.abs(x - c) - h + r, dy = Math.abs(y - c) - h + r;
   return r - (dx > 0 && dy > 0 ? Math.hypot(dx, dy) : Math.max(dx, dy));
+}
+
+// Depth inside a square whose four sides each lean and bow by up to `amp`:
+// stones are squared by hand, and a frame's inside is cut apart from its outside.
+function squarish(seed, P, lo, hi, amp) {
+  const R = rng(seed * 131 + 17), side = () => {
+    const lean = 0.7 * (R() * 2 - 1), bow = 0.6 * (R() * 2 - 1), wave = 0.3 * (R() * 2 - 1), ph = R() * 6.28;
+    return Float32Array.from({ length: P + 1 }, (_, i) => {
+      const u = clamp((i - lo) / (hi - lo), 0, 1);
+      return amp * (lean * (2 * u - 1) + bow * (4 * u * (1 - u) - 0.6) + wave * Math.sin(u * 9 + ph));
+    });
+  };
+  const l = side(), r = side(), t = side(), b = side(), n = hi - lo;
+  return (x, y, c, h, rad) => {
+    const i = clamp(Math.round(x), 0, P), j = clamp(Math.round(y), 0, P);
+    return roundBox(lo + (x - lo - l[j]) * n / (n + r[j] - l[j]), lo + (y - lo - t[i]) * n / (n + b[i] - t[i]), c, h, rad);
+  };
 }
 
 // ---- the print ----------------------------------------------------------------
@@ -411,12 +497,13 @@ export function printSeal(img, L, o) {
   // 4. red field: positive where the stone carries ink
   const c = P / 2, H = c - m, rc = S * (0.12 + 0.3 * (o.round ?? 0.4)) + wear * S * 0.3;
   const red = new Float32Array(N);
+  const rim = squarish(seed, P, lo, hi, hand * S * 0.3), inn = L.zhu ? squarish(seed + 5, P, lo + L.fw, hi - L.fw, hand * S * 0.13) : null;
   const cells = L.grid ? gridLines(L) : null, gw = L.w * (L.zhu ? 0.3 : 0.26);
   for (let k = 0, y = 0; y < P; y++) for (let x = 0; x < P; x++, k++) {
-    const X = WX[k], Y = WY[k], out = roundBox(X, Y, c, H, rc);
+    const X = WX[k], Y = WY[k], out = rim(X, Y, c, H, rc);
     let v;
     if (L.zhu) {
-      const fr = Math.min(out, L.fw - roundBox(X, Y, c, H, rc) );
+      const fr = Math.min(out, -inn(X, Y, c, H - L.fw, rc * 0.45));
       v = Math.max(F[k], fr);
       if (cells) for (const g of cells) v = Math.max(v, gw - boxDist(X, Y, g[0], g[1]));
     } else {
@@ -425,8 +512,8 @@ export function printSeal(img, L, o) {
     }
     v += facet[k];
     // worn edges give way more in patches, and mostly towards the rim
-    const rim = 1 - smooth(0, S * 1.6, out);
-    const bite = crumble[k] - 0.86 + 0.4 * wear + 0.55 * patch[k] + 0.22 * rim * wear;
+    const near = 1 - smooth(0, S * 1.6, out);
+    const bite = crumble[k] - 0.86 + 0.4 * wear + 0.55 * patch[k] + 0.22 * near * wear;
     if (bite > 0) v -= bite * w * (0.08 + wear * 0.7);
     if (hurt[k] < 900) v = Math.min(v, hurt[k]);
     if (crack) {
