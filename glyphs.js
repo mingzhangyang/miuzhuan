@@ -42,6 +42,42 @@ function unpack(v) {
   return { glyph: { w: v[0] / 10, h: v[1] / 10, s }, from: made ? 'made' : 'seal' };
 }
 
+// Which data file (0..63) holds a character.
+export const chunkOf = (ch) => ch.codePointAt(0) % 64;
+
+// For other projects: says what the data has for a character and leaves the
+// decision to them. baseUrl is the folder with the files of data/seal/;
+// fetchChunk(i) replaces fetch. load(ch) resolves to {ch, kind, as, glyph}:
+//   'own'    the 《说文》 form            'made'  put together from components
+//   'alias'  written with `as`, another form of the same character (东 → 東)
+//   'loan'   written with `as`, a customary loan (太 → 泰)
+//   null     not in the data
+// For 'alias' and 'loan', `made` tells whether `as` itself was put together.
+export function createLoader({ baseUrl = 'data/seal/', fetchChunk } = {}) {
+  const cache = new Map();
+  const chunk = (ch) => {
+    const i = chunkOf(ch);
+    if (!cache.has(i)) {
+      const got = Promise.resolve(fetchChunk ? fetchChunk(i) : fetch(`${baseUrl}d${String(i).padStart(2, '0')}.json`).then(r => {
+        if (!r.ok) throw new Error(`glyph data ${i}: HTTP ${r.status}`);
+        return r.json();
+      }));
+      cache.set(i, got);
+      got.catch(() => cache.delete(i));
+    }
+    return cache.get(i);
+  };
+  const find = async (ch) => { const d = await chunk(ch); return Object.hasOwn(d, ch) ? d[ch] : undefined; };
+  const load = async (ch) => {
+    const v = await find(ch);
+    if (!v) return { ch, kind: null, as: null, made: false, glyph: null };
+    if (typeof v !== 'string') { const { glyph, from } = unpack(v); return { ch, kind: from === 'made' ? 'made' : 'own', as: null, made: from === 'made', glyph }; }
+    const as = v[0] === '=' ? v.slice(1) : v, { glyph, from } = unpack(await find(as));
+    return { ch, kind: v[0] === '=' ? 'loan' : 'alias', as, made: from === 'made', glyph };
+  };
+  return { load, loadMany: (text) => Promise.all(Array.from(text, load)) };
+}
+
 // getJSON(path) -> Promise. Returns ch -> Promise<{ch, glyph, from}>, where
 // from is 'seal', 'made' (put together from components), 'kai' or null; `as`
 // names the loan character used instead, if any (其 is written 箕).

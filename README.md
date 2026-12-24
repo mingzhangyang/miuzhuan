@@ -57,11 +57,37 @@ npm install
 node tools/render.mjs 长乐未央 bai seal.png '{"paper":true}'
 ```
 
+## 用在别的项目里
+
+`miuzhuan.js` 是给别的项目引用的入口，类型见 `index.d.ts`。它把一到九个字排进任意大小的方形或长方形里，刻好以后返回每个字的 SVG 路径，不带边框、残损和印泥，由调用的一方自己画：
+
+```js
+import { createLoader, carveSeal } from 'miuzhuan';
+
+const glyphs = createLoader({ baseUrl: '/miuzhuan-data/' }); // data/seal/ 里的文件放在这里
+const chars = await glyphs.loadMany('长乐未央');
+const { glyphs: carved, guides } = carveSeal(chars, {
+  box: { x: 40, y: 40, w: 420, h: 420 }, style: 'zhu', order: 'rtl', seed: 7,
+});
+// carved[i].d 是以墨迹中心为原点的路径，放到 (carved[i].cx, carved[i].cy)
+```
+
+`loadMany` 会说明每个字是怎么来的（`kind`）：`own` 是《说文》自有的字形，`made` 是偏旁拼合，`alias` 是同一个字换了写法（长 → 長），`loan` 是通假（太 → 泰），`null` 是没有数据。它不使用楷书后备，也不替调用的一方决定能不能换字。
+
+安装时锁定到具体的提交，再把 `data/seal/` 整个目录（连同 `LICENSE.txt`）复制到自己的静态目录：
+
+```
+npm install github:mingzhangyang/miuzhuan#<commit>
+```
+
 ## 文件
 
 - `index.html`：网页和界面。
 - `seal.js`：排版、刻印和钤印效果，没有依赖。
 - `glyphs.js`：按字读取字形数据。
+- `carve.js`：把刻好的笔画描成矢量路径。
+- `miuzhuan.js`、`index.d.ts`：给别的项目引用的入口和类型。
+- `tests/`：`npm test`，不需要安装依赖。
 - `kaishu.js`：没有篆形时，把楷书笔画改写成横竖线段。
 - `data/seal/`：缪篆字形，按 Unicode 码位除以 64 的余数分成 64 个文件，格式见 `scripts/sealdata/build.py`。
 - `data/d00.json` 到 `data/d63.json`：楷书笔画中线，只在后备时读取。
