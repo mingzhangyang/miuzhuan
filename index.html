@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>缪篆印章</title>
-<meta name="claude:search" content="一个生成缪篆风格印章的网页：输入一到九个汉字，程序把笔画拉成横平竖直的折线，撑满方格并在空处盘曲折叠，排成朱文或白文印面，还能加边缘残损，存为透明底 PNG。看起来像汉印、篆刻、闲章、名章的印蜕。">
+<meta name="claude:search" content="一个生成缪篆印章的网页：输入一到九个汉字，按《说文》小篆的结构改写成横平竖直、匀满印面的缪篆，排成朱文或白文印，带刀痕、残边和印泥质感，存为透明底或宣纸底 PNG。看起来像汉印、篆刻、闲章、名章的印蜕。">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#fbfaf8,#141312);--ink:light-dark(#1c1a18,#eeeae4);--mute:light-dark(#6b645c,#a9a197);--line:light-dark(#e2ddd5,#2e2b28);--panel:light-dark(#ffffff,#1d1b19);--red:#b8241b;--paper:#f1ece2}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
@@ -16,8 +16,9 @@ h1{font-size:clamp(32px,6vw,48px);line-height:1.05;margin:0 0 8px;font-weight:80
 header p{margin:0;max-width:40em;opacity:.92}
 main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:28px;padding:24px 16px}
 @media(max-width:820px){main{grid-template-columns:minmax(0,1fr);gap:18px;padding-top:16px}}
-.stage{background:var(--paper);border-radius:14px;padding:clamp(14px,4vw,34px);display:grid;place-items:center;box-shadow:0 1px 0 rgba(0,0,0,.06),0 10px 30px -18px rgba(0,0,0,.35);position:relative}
-#seal{width:100%;max-width:560px;aspect-ratio:1;display:block}
+.stage{background:var(--paper);border-radius:6px;padding:clamp(14px,5vw,44px);display:grid;place-items:center;box-shadow:0 1px 0 rgba(0,0,0,.06),0 14px 34px -20px rgba(0,0,0,.45);position:relative;overflow:hidden;isolation:isolate}
+#paper{position:absolute;inset:0;width:100%;height:100%;z-index:-1}
+#seal{width:100%;max-width:560px;aspect-ratio:1;display:block;mix-blend-mode:multiply}
 #busy{position:absolute;inset:auto 14px 12px auto;font-size:13px;color:#8a7f72;opacity:0;transition:opacity .2s}
 #busy.on{opacity:1}
 .acts{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap}
@@ -36,12 +37,18 @@ button:focus-visible,input:focus-visible,.chip:focus-visible,.seg label:focus-wi
 .seg label{display:grid;place-items:center;min-height:44px;cursor:pointer;font-weight:600}
 .seg input{position:absolute;opacity:0;pointer-events:none}
 .seg label:has(input:checked){background:var(--red);color:#fff}
+.inks{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.inks label{display:flex;align-items:center;justify-content:center;gap:8px;min-height:44px;border:1.5px solid var(--line);border-radius:10px;cursor:pointer;font-size:15px}
+.inks input{position:absolute;opacity:0;pointer-events:none}
+.inks i{width:16px;height:16px;border-radius:4px;background:var(--c)}
+.inks label:has(input:checked){border-color:var(--ink);font-weight:600}
+.inks label:focus-within{outline:3px solid #e0703f;outline-offset:2px}
+@media(max-width:480px){.inks{grid-template-columns:repeat(2,1fr)}}
 .sl{display:grid;grid-template-columns:5.2em minmax(0,1fr) 2.6em;align-items:center;gap:10px;min-height:44px}
 .sl output{text-align:right;color:var(--mute);font-variant-numeric:tabular-nums;font-size:14px}
 input[type=range]{width:100%;accent-color:var(--red);height:32px}
 .ck{display:flex;align-items:center;gap:10px;min-height:44px}
 .ck input{width:22px;height:22px;accent-color:var(--red)}
-.ck.off{opacity:.45}
 .how{margin-top:24px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
 @media(max-width:820px){.how{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .how div{border-top:3px solid var(--red);padding-top:8px;font-size:14px;color:var(--mute)}
@@ -58,20 +65,21 @@ footer a{color:inherit}
 <body>
 <header><div>
 <h1>缪篆印章</h1>
-<p>输入一到九个字，程序把笔画拉直、撑满方格，在空处盘曲折叠，排成一方印。字形不求合古法，只求这种样子。</p>
+<p>输入一到九个字。字形按《说文》小篆的结构改写成横平竖直、匀满印面的缪篆，再刻成一方印，蘸印泥钤在宣纸上。</p>
 </div></header>
 <main>
 <section>
-  <div class="stage"><canvas id="seal" width="900" height="900" aria-label="生成的印章"></canvas><span id="busy">生成中…</span></div>
+  <div class="stage"><canvas id="paper" aria-hidden="true"></canvas><canvas id="seal" width="1000" height="1000" role="img" aria-label="生成的印章"></canvas><span id="busy">生成中…</span></div>
   <div class="acts">
     <button id="save" type="button">存为 PNG</button>
-    <button id="reseed" class="alt" type="button">换一种折法和残损</button>
+    <button id="reseed" class="alt" type="button">重刻一方</button>
   </div>
+  <label class="ck"><input type="checkbox" id="with-paper">连宣纸底一起存（不勾选则为透明底）</label>
   <p id="msg" role="status"></p>
 </section>
 <section class="ctl">
   <div class="row">
-    <h2><label for="txt">印文（最多 9 个字）</label></h2>
+    <h2><label for="txt">印文（最多 9 个字，简体繁体都可以）</label></h2>
     <input id="txt" maxlength="12" value="长乐未央" autocomplete="off" spellcheck="false">
     <div class="chips" id="chips"></div>
   </div>
@@ -83,89 +91,98 @@ footer a{color:inherit}
     </div>
   </div>
   <div class="row">
-    <div class="sl"><label for="fill">均匀填满</label><input type="range" id="fill" min="0" max="1" step="0.05" value="0.9"><output for="fill"></output></div>
-    <div class="sl"><label for="weight">笔画粗细</label><input type="range" id="weight" min="0.4" max="0.85" step="0.01" value="0.7"><output for="weight"></output></div>
-    <div class="sl"><label for="folds">盘曲多少</label><input type="range" id="folds" min="0" max="1" step="0.05" value="0.6"><output for="folds"></output></div>
-    <div class="sl"><label for="wear">边缘残损</label><input type="range" id="wear" min="0" max="1" step="0.05" value="0.35"><output for="wear"></output></div>
-    <div class="sl"><label for="hand">手工起伏</label><input type="range" id="hand" min="0" max="1" step="0.05" value="0.6"><output for="hand"></output></div>
-    <div class="sl"><label for="round">转角圆度</label><input type="range" id="round" min="0" max="1" step="0.05" value="0.7"><output for="round"></output></div>
-    <label class="ck" id="grid-row"><input type="checkbox" id="grid">加界格（朱文）</label>
+    <h2>印泥</h2>
+    <div class="inks" id="inks"></div>
+  </div>
+  <div class="row">
+    <div class="sl"><label for="weight">笔画粗细</label><input type="range" id="weight" min="0.4" max="0.8" step="0.01" value="0.62"><output for="weight"></output></div>
+    <div class="sl"><label for="folds">盘曲多少</label><input type="range" id="folds" min="0" max="1" step="0.05" value="0.3"><output for="folds"></output></div>
+    <div class="sl"><label for="round">转角圆度</label><input type="range" id="round" min="0" max="1" step="0.05" value="0.4"><output for="round"></output></div>
+    <div class="sl"><label for="hand">刀痕起伏</label><input type="range" id="hand" min="0" max="1" step="0.05" value="0.5"><output for="hand"></output></div>
+    <div class="sl"><label for="wear">残损</label><input type="range" id="wear" min="0" max="1" step="0.05" value="0.35"><output for="wear"></output></div>
+    <div class="sl"><label for="dry">印泥干涩</label><input type="range" id="dry" min="0" max="1" step="0.05" value="0.4"><output for="dry"></output></div>
+    <label class="ck"><input type="checkbox" id="grid">加界格</label>
   </div>
 </section>
 </main>
 <footer>
   <div class="how" style="max-width:1180px;margin:0 auto 20px">
-    <div><b>横平竖直</b>每一笔拉成水平和竖直线段，斜笔改成直角折线。</div>
-    <div><b>均匀布白</b>所有横线、竖线的位置重新平均分配，字撑满格子。</div>
-    <div><b>盘曲补空</b>空处靠笔画拉到边、随空加粗，再由末端折几下去填。</div>
-    <div><b>印面效果</b>朱文或白文，一样粗的笔画，再加一点边缘残损。</div>
+    <div><b>取篆</b>从六千多个《说文》小篆字形里提取笔画的骨架和连接关系。</div>
+    <div><b>缪绕</b>每一笔改成横竖线段，转折数守恒，线与线匀开，撑满方格。</div>
+    <div><b>奏刀</b>笔画两侧各有起伏，刀口斜收，边框磕碰崩残。</div>
+    <div><b>钤印</b>印泥在边缘堆厚，中间随压力和纸纹浓淡不一，干处露白。</div>
   </div>
-  <p>笔画骨架来自 Make Me a Hanzi 的数据，按 <a href="data/ARPHICPL.txt">Arphic Public License</a> 使用。程序只按规则改造骨架，字形和真正的缪篆不同。</p>
+  <p>篆形骨架改自数位發展部 <a href="https://www.cns11643.gov.tw">CNS11643 全字庫</a>「說文解字」字型（<a href="data/seal/LICENSE.txt">政府資料開放授權條款／OFL-1.1</a>）；没有篆形的字改用 Make Me a Hanzi 的楷书笔画（<a href="data/ARPHICPL.txt">Arphic Public License</a>）。缪篆字形由程序推算，正式用印前请对照篆刻字典。</p>
 </footer>
 <div id="save-sheet" role="dialog" aria-modal="true" aria-label="保存印章"><div><img id="save-img" alt="印章图片"><p>长按图片即可存到相册。</p><button id="save-close" type="button">关闭</button></div></div>
 <script type="module">
-import { renderSeal } from './seal.js';
+import { renderSeal, drawPaper, INKS } from './seal.js';
+import { glyphLoader } from './glyphs.js';
 {
   const $ = (i) => document.getElementById(i);
-  const presets = ['长乐未央', '千秋万岁', '日利', '宜子孙', '吉祥如意', '翰墨缘', '永', '大吉'];
+  const presets = ['长乐未央', '千秋万岁', '日利', '宜子孙', '吉祥如意', '翰墨缘', '大吉', '漢委奴國王'];
   $('chips').innerHTML = presets.map(p => `<button type="button" class="chip" data-p="${p}">${p}</button>`).join('');
-  const cache = new Map();
-  const loadChunk = (k) => {
-    if (!cache.has(k)) cache.set(k, fetch(`data/d${String(k).padStart(2, '0')}.json`).then(r => {
-      if (!r.ok) throw new Error('data ' + r.status);
-      return r.json();
-    }).catch(e => { cache.delete(k); throw e; }));
-    return cache.get(k);
-  };
-  const strokesOf = async (ch) => {
-    const d = await loadChunk(ch.codePointAt(0) % 64);
-    const s = d[ch];
-    if (!s) return null;
-    return s.map(st => { const p = []; for (let i = 0; i < st.length; i += 2) p.push([st[i], st[i + 1]]); return p; });
-  };
+  $('inks').innerHTML = Object.entries(INKS).map(([k, v], i) => `<label style="--c:rgb(${v.full})"><input type="radio" name="ink" id="ink-${k}" value="${k}"${i ? '' : ' checked'}><i></i>${v.name}</label>`).join('');
+  const glyphOf = glyphLoader(async (path) => {
+    const r = await fetch(path);
+    if (!r.ok) throw new Error(path + ' ' + r.status);
+    return r.json();
+  });
   const makeCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+  const SLIDERS = ['weight', 'folds', 'round', 'hand', 'wear', 'dry'];
   let seed = 7;
   const chars = () => [...$('txt').value].filter(c => /\p{Script=Han}/u.test(c)).slice(0, 9);
   const opts = (size) => ({
     size, seed,
     style: $('st-bai').checked ? 'bai' : 'zhu',
-    fill: +$('fill').value, weight: +$('weight').value, folds: +$('folds').value,
-    wear: +$('wear').value, round: +$('round').value, hand: +$('hand').value, grid: $('grid').checked,
+    ink: document.querySelector('input[name=ink]:checked')?.value,
+    grid: $('grid').checked,
+    ...Object.fromEntries(SLIDERS.map(id => [id, +$(id).value])),
   });
   const syncOutputs = () => {
-    for (const id of ['fill', 'weight', 'folds', 'wear', 'round', 'hand']) document.querySelector(`output[for=${id}]`).textContent = Math.round(+$(id).value * 100);
-    $('grid-row').classList.toggle('off', $('st-bai').checked);
-    $('grid').disabled = $('st-bai').checked;
+    for (const id of SLIDERS) document.querySelector(`output[for=${id}]`).textContent = Math.round(+$(id).value * 100);
+  };
+  const note = (list) => {
+    const pick = (f) => list.filter(f).map(c => `「${c.ch}」`).filter((c, i, a) => a.indexOf(c) === i).join('');
+    const made = pick(c => c.from === 'made'), kai = pick(c => c.from === 'kai'), miss = pick(c => !c.glyph);
+    return [
+      made && `${made}《说文》字形里没有，用偏旁拼成。`,
+      kai && `${kai}没有找到篆形，用楷书笔画改写。`,
+      miss && `${miss}没有数据，留空了。`,
+    ].filter(Boolean).join('');
   };
   let busy = false, again = false, lastChars = [];
-  const getChars = async () => {
-    const cs = chars();
-    return Promise.all(cs.map(async ch => ({ ch, strokes: await strokesOf(ch) })));
-  };
-  const draw = async () => {
-    if (busy) { again = true; return; }
-    busy = true; $('busy').classList.add('on');
+  // While a slider moves, a half-size draft keeps up; the full print follows.
+  const draw = async (size = 1000) => {
+    if (busy) { again = size; return; }
+    busy = true;
+    const slow = setTimeout(() => $('busy').classList.add('on'), 250);
     try {
-      const list = await getChars();
+      const list = await Promise.all(chars().map(glyphOf));
       lastChars = list;
       if (!list.length) {
         const c = $('seal'); c.getContext('2d').clearRect(0, 0, c.width, c.height);
         $('msg').textContent = '请输入汉字。';
       } else {
         await new Promise(r => requestAnimationFrame(() => setTimeout(r, 0)));
-        renderSeal($('seal'), list, opts(900), makeCanvas);
-        const miss = list.filter(c => !c.strokes).map(c => c.ch);
-        $('msg').textContent = miss.length ? `笔画数据里没有：${miss.join('、')}，这些格子留空了。` : '';
+        renderSeal($('seal'), list, opts(size));
+        $('msg').textContent = note(list);
       }
     } catch (e) {
-      $('msg').textContent = '笔画数据没能载入，请稍后再试。';
+      console.error(e);
+      $('msg').textContent = '字形数据没能载入，请稍后再试。';
     } finally {
+      clearTimeout(slow);
       busy = false; $('busy').classList.remove('on');
-      if (again) { again = false; draw(); }
+      if (again) { const s = again; again = false; draw(s); }
     }
   };
   let t = 0;
-  const soon = () => { syncOutputs(); clearTimeout(t); t = setTimeout(draw, 120); };
+  const soon = (e) => {
+    syncOutputs(); clearTimeout(t);
+    if (e.type === 'input' && e.target.type === 'range') draw(480);
+    t = setTimeout(draw, 160);
+  };
   document.querySelector('.ctl').addEventListener('input', soon);
   document.querySelector('.ctl').addEventListener('change', soon);
   $('chips').addEventListener('click', (e) => {
@@ -175,6 +192,11 @@ import { renderSeal } from './seal.js';
     $('txt').dispatchEvent(new Event('input', { bubbles: true }));
   });
   $('reseed').addEventListener('click', () => { seed = (seed * 48271 + 11) % 2147483647; draw(); });
+  {
+    const p = $('paper'), r = p.parentElement.getBoundingClientRect(), k = Math.min(2, devicePixelRatio || 1);
+    p.width = Math.round(Math.max(320, r.width) * k); p.height = Math.round(Math.max(320, r.height) * k);
+    drawPaper(p.getContext('2d'), p.width, p.height);
+  }
 
   let downloads = null;
   window.claude?.use?.('downloads').then(d => { downloads = d; }).catch(() => {});
@@ -189,8 +211,17 @@ import { renderSeal } from './seal.js';
   $('save').addEventListener('click', async () => {
     if (!lastChars.length) return;
     $('msg').textContent = '正在生成大图…';
-    const big = makeCanvas(1600, 1600);
-    renderSeal(big, lastChars, opts(1600), makeCanvas);
+    await new Promise(r => setTimeout(r, 30));
+    let big = makeCanvas(1600, 1600);
+    renderSeal(big, lastChars, opts(1600));
+    if ($('with-paper').checked) {
+      const seal = big;
+      big = makeCanvas(2000, 2000);
+      const x = big.getContext('2d');
+      drawPaper(x, 2000, 2000);
+      x.globalCompositeOperation = 'multiply';
+      x.drawImage(seal, 200, 200);
+    }
     const blob = await new Promise(r => big.toBlob(r, 'image/png'));
     const name = `缪篆印章-${lastChars.map(c => c.ch).join('')}.png`;
     $('msg').textContent = '';

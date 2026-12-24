@@ -1,7 +1,10 @@
-// seal.js: draws Chinese characters in a 缪篆-like seal style from stroke medians.
-// Steps: straighten each stroke into horizontal/vertical runs, spread the lines
-// evenly so the character fills its cell, fold free stroke ends into empty space,
-// then lay the characters out as a seal (朱文 or 白文) and add worn edges.
+// seal.js: lays out 缪篆 glyphs as a Han-style seal and prints it.
+//
+// A glyph is a set of level/upright strokes in slot units (one slot = the
+// distance between neighbouring lines), prepared by scripts/sealdata/.
+// The seal is computed as one distance field: strokes, knife marks, chips,
+// ink ridge and paper grain all read from the same field, so edges stay clean
+// at any size.
 
 export function rng(seed) {
   let a = seed >>> 0;
@@ -14,749 +17,500 @@ export function rng(seed) {
   };
 }
 
-const hyp = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const mix = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
-function segDist(p, a, b) {
-  const dx = b[0] - a[0], dy = b[1] - a[1];
-  const l2 = dx * dx + dy * dy;
-  let t = l2 ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2 : 0;
-  t = t < 0 ? 0 : t > 1 ? 1 : t;
-  return Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+// Gradient noise, about -1..1, one feature per unit.
+function gradNoise(seed) {
+  const R = rng(seed), P = new Uint8Array(512), gx = new Float32Array(256), gy = new Float32Array(256);
+  const p = Array.from({ length: 256 }, (_, i) => i);
+  for (let i = 255; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [p[i], p[j]] = [p[j], p[i]]; }
+  for (let i = 0; i < 512; i++) P[i] = p[i & 255];
+  for (let i = 0; i < 256; i++) { const a = R() * Math.PI * 2; gx[i] = Math.cos(a) * 1.55; gy[i] = Math.sin(a) * 1.55; }
+  return (x, y) => {
+    const fx0 = Math.floor(x), fy0 = Math.floor(y), i = fx0 & 255, j = fy0 & 255;
+    const fx = x - fx0, fy = y - fy0;
+    const u = fx * fx * fx * (fx * (fx * 6 - 15) + 10), v = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+    const a = P[P[i] + j], b = P[P[i + 1] + j], c = P[P[i] + j + 1], d = P[P[i + 1] + j + 1];
+    const n0 = gx[a] * fx + gy[a] * fy, n1 = gx[b] * (fx - 1) + gy[b] * fy;
+    const n2 = gx[c] * fx + gy[c] * (fy - 1), n3 = gx[d] * (fx - 1) + gy[d] * (fy - 1);
+    const m0 = n0 + (n1 - n0) * u, m1 = n2 + (n3 - n2) * u;
+    return m0 + (m1 - m0) * v;
+  };
 }
 
-function simplify(pts, eps) {
-  if (pts.length < 3) return pts.slice();
-  const a = pts[0], b = pts[pts.length - 1];
-  let dmax = 0, idx = 0;
-  for (let i = 1; i < pts.length - 1; i++) {
-    const d = segDist(pts[i], a, b);
-    if (d > dmax) { dmax = d; idx = i; }
-  }
-  if (dmax > eps) {
-    const l = simplify(pts.slice(0, idx + 1), eps);
-    return l.slice(0, -1).concat(simplify(pts.slice(idx), eps));
-  }
-  return [a, b];
-}
-
-// Remove repeated points and merge runs that keep the same axis.
-function tidy(pts, minLen = 0.01) {
-  const out = [];
-  for (const p of pts) {
-    const q = out[out.length - 1];
-    if (q && Math.abs(q[0] - p[0]) < minLen && Math.abs(q[1] - p[1]) < minLen) continue;
-    out.push(p[2] ? [p[0], p[1], 1] : [p[0], p[1]]);
-  }
-  for (let i = 1; i < out.length - 1;) {
-    const a = out[i - 1], b = out[i], c = out[i + 1];
-    const h1 = Math.abs(a[1] - b[1]) < minLen, h2 = Math.abs(b[1] - c[1]) < minLen;
-    const v1 = Math.abs(a[0] - b[0]) < minLen, v2 = Math.abs(b[0] - c[0]) < minLen;
-    if ((h1 && h2) || (v1 && v2)) out.splice(i, 1); else i++;
+// A slowly varying function sampled every `step` pixels and interpolated.
+function coarse(P, step, fn) {
+  const n = Math.ceil(P / step) + 2, g = new Float32Array(n * n);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) g[j * n + i] = fn(i * step, j * step);
+  const out = new Float32Array(P * P);
+  for (let y = 0; y < P; y++) {
+    const v = y / step, j = v | 0, fy = v - j;
+    for (let x = 0; x < P; x++) {
+      const u = x / step, i = u | 0, fx = u - i, k = j * n + i;
+      const a = g[k] + (g[k + 1] - g[k]) * fx, b = g[k + n] + (g[k + n + 1] - g[k + n]) * fx;
+      out[y * P + x] = a + (b - a) * fy;
+    }
   }
   return out;
 }
 
-// One stroke median (0..255 grid, y down) -> orthogonal polyline.
-export function orthoStroke(raw) {
-  let p = simplify(raw.map(q => [q[0], q[1]]), 7);
-  let total = 0;
-  for (let i = 1; i < p.length; i++) total += hyp(p[i - 1], p[i]);
-  if (total < 40 || p.length < 2) {
-    const a = raw[0], b = raw[raw.length - 1];
-    const mx = (a[0] + b[0]) / 2, my = (a[1] + b[1]) / 2;
-    const h = Math.abs(b[0] - a[0]) * 0.6 > Math.abs(b[1] - a[1]);
-    return h ? [[mx - 8, my], [mx + 8, my]] : [[mx, my - 8], [mx, my + 8]];
-  }
-  if (p.length > 2 && hyp(p[p.length - 2], p[p.length - 1]) < 22) p.pop(); // hook
-  if (p.length > 2 && hyp(p[0], p[1]) < 14) p.shift(); // entry flick
-  const out = [[p[0][0], p[0][1]]];
-  for (let i = 1; i < p.length; i++) {
-    const c = out[out.length - 1], q = p[i];
-    const ax = Math.abs(q[0] - c[0]), ay = Math.abs(q[1] - c[1]);
-    if (ax > 1.9 * ay) out.push([q[0], c[1]]);
-    else if (ay > 1.9 * ax) out.push([c[0], q[1]]);
-    else {
-      // A slanted run becomes one straight bar along its main direction,
-      // so neighbouring slants turn into parallel bars. Only long sweeps
-      // keep a single right-angle turn at their end.
-      const side = Math.min(ax, ay);
-      const turn = side >= 34 || Math.hypot(ax, ay) > 110;
-      if (ay >= ax) { out.push([c[0], q[1], turn ? 1 : 0]); if (turn) out.push([q[0], q[1]]); }
-      else { out.push([q[0], c[1], turn ? 1 : 0]); if (turn) out.push([q[0], q[1]]); }
-    }
-  }
-  const t = tidy(out, 0.5);
-  return t.length >= 2 ? t : [[p[0][0] - 8, p[0][1]], [p[0][0] + 8, p[0][1]]];
-}
+// ---- layout ----------------------------------------------------------------
 
-function anchors(lines, all, tol) {
-  lines.sort((a, b) => a.v - b.v);
-  const cl = [];
-  for (const l of lines) {
-    const c = cl[cl.length - 1];
-    if (c && l.v - c.min <= tol) { c.s += l.v * l.w; c.w += l.w; }
-    else cl.push({ min: l.v, s: l.v * l.w, w: l.w });
-  }
-  let A = cl.map(c => c.s / c.w);
-  const mn = Math.min(...all), mx = Math.max(...all);
-  if (!A.length) A = mx - mn > tol ? [mn, mx] : [(mn + mx) / 2];
-  else {
-    if (A[0] - mn > tol) A.unshift(mn);
-    if (mx - A[A.length - 1] > tol) A.push(mx);
-  }
-  return A;
-}
+// characters per column, right to left; the arrangement that leaves the lines
+// the most room wins
+const COLS = {
+  1: [[1]], 2: [[1, 1], [2]], 3: [[1, 2], [2, 1]], 4: [[2, 2]], 5: [[2, 3], [3, 2], [1, 2, 2], [2, 2, 1]],
+  6: [[2, 2, 2], [3, 3]], 7: [[2, 2, 3], [3, 2, 2], [2, 3, 2]], 8: [[3, 3, 2], [2, 3, 3]], 9: [[3, 3, 3]],
+};
 
-function targets(A, fill) {
-  const n = A.length;
-  if (n === 1) return [0.5];
-  return A.map((v, i) => {
-    const o = (v - A[0]) / (A[n - 1] - A[0]);
-    return o + (i / (n - 1) - o) * fill;
+const share = (vals, total, lim) => {
+  const mx = Math.max(...vals), v = vals.map(x => Math.max(x, mx / lim));
+  const sum = v.reduce((a, b) => a + b, 0);
+  return v.map(x => total * x / sum);
+};
+
+// chars: [{ch, glyph: {w, h, s}}], glyph null when missing.
+export function layoutSeal(chars, o) {
+  let best = null;
+  COLS[clamp(chars.length, 1, 9)].forEach((spec, i) => {
+    const L = arrange(chars, o, spec), score = L.S * (1 - i * 0.04);
+    if (!best || score > best.score) best = { score, L };
   });
+  const L = best.L, rand = rng((o.seed || 1) * 31 + 7);
+  for (const it of L.items) if (it.polys.length) it.polys = foldChar(it.polys, it.cell, it.fold, o.folds ?? 0, rand);
+  return L;
 }
 
-function mapVal(v, A, T, snap) {
-  const n = A.length;
-  let bi = 0, bd = Infinity;
-  for (let i = 0; i < n; i++) { const d = Math.abs(v - A[i]); if (d < bd) { bd = d; bi = i; } }
-  if (bd <= snap || n === 1) return T[bi];
-  if (v <= A[0]) return T[0];
-  if (v >= A[n - 1]) return T[n - 1];
-  let i = 0;
-  while (i < n - 2 && v > A[i + 1]) i++;
-  return T[i] + (T[i + 1] - T[i]) * (v - A[i]) / (A[i + 1] - A[i]);
-}
-
-// Straightened strokes -> normalised (0..1) layout plus the smallest line gap.
-// Pull free stroke ends onto a nearby perpendicular line so joints close up.
-function closeJoints(ortho) {
-  const segs = [];
-  ortho.forEach((s, k) => { for (let i = 0; i < s.length - 1; i++) segs.push({ k, i, a: s[i], b: s[i + 1], v: Math.abs(s[i][0] - s[i + 1][0]) < 0.5 }); });
-  const reach = 32;
-  ortho.forEach((s, k) => {
-    if (s.length < 2) return;
-    for (const atEnd of [false, true]) {
-      const ei = atEnd ? s.length - 1 : 0, ni = atEnd ? s.length - 2 : 1;
-      const E = s[ei], N = s[ni];
-      const isV = Math.abs(E[0] - N[0]) < 0.5;
-      const ax = isV ? 1 : 0, ox = 1 - ax; // ax: the axis E moves along
-      let best = null, bd = reach;
-      for (const q of segs) {
-        if (q.k === k && (q.i === ni || q.i === Math.min(ei, ni))) continue;
-        if (q.v === isV) continue; // need a perpendicular line
-        const lo = Math.min(q.a[ox], q.b[ox]) - 5, hi = Math.max(q.a[ox], q.b[ox]) + 5;
-        if (E[ox] < lo || E[ox] > hi) continue;
-        const d = Math.abs(q.a[ax] - E[ax]);
-        // do not pull an end back past its own neighbour point
-        const nv = q.a[ax];
-        if ((nv - N[ax]) * (E[ax] - N[ax]) <= 0) continue;
-        if (d < bd) { bd = d; best = nv; }
-      }
-      if (best !== null) E[ax] = best;
-    }
-  });
-  return ortho;
-}
-
-export function normalise(ortho, fill) {
-  closeJoints(ortho);
-  const xs = [], ys = [], ax = [], ay = [];
-  for (const s of ortho) {
-    for (const p of s) { ax.push(p[0]); ay.push(p[1]); }
-    for (let i = 0; i < s.length - 1; i++) {
-      const a = s[i], b = s[i + 1];
-      if (Math.abs(a[0] - b[0]) < 0.5) xs.push({ v: a[0], w: Math.abs(b[1] - a[1]) + 1 });
-      else ys.push({ v: a[1], w: Math.abs(b[0] - a[0]) + 1 });
-    }
-  }
-  const tol = 13;
-  const AX = anchors(xs, ax, tol), AY = anchors(ys, ay, tol);
-  const TX = targets(AX, fill), TY = targets(AY, fill);
-  const minGap = (T) => {
-    if (T.length < 2) return 1;
-    let m = 1;
-    for (let i = 1; i < T.length; i++) m = Math.min(m, T[i] - T[i - 1]);
-    return Math.max(m, 0.5 / (T.length - 1));
+function arrange(chars, o, spec) {
+  const P = o.size, n = clamp(chars.length, 1, 9), zhu = o.style !== 'bai';
+  const list = chars.slice(0, n), grid = !!o.grid;
+  const need = list.map(c => c.glyph ? { x: Math.max(c.glyph.w, 1.6) + 1.1, y: Math.max(c.glyph.h, 1.6) + 1.1 } : { x: 4, y: 4 });
+  let k = 0;
+  const cols = spec.map(rows => Array.from({ length: rows }, () => k++));
+  const margin = P * 0.045;
+  const build = (S, w) => {
+    const fw = zhu ? w * (o.border ?? 1.1) : 0;
+    const gap = S - w;
+    // 朱文: frame, one gap, strokes. 白文: a red rim about as wide as a gap and a half.
+    const edge = margin + (zhu ? fw + gap * 1.15 : gap * 1.5 + P * 0.006 + (grid ? S * 0.85 : 0)) + w / 2;
+    const inner = P - 2 * edge, gut = grid ? S * 1.9 : S * 1.12;
+    const cws = share(cols.map(ids => Math.max(...ids.map(i => need[i].x))), inner - gut * (cols.length - 1), 1.7);
+    const cells = [];
+    let xr = edge + inner;
+    cols.forEach((ids, ci) => {
+      const cw = cws[ci], x = xr - cw;
+      const hs = share(ids.map(i => need[i].y), inner - gut * (ids.length - 1), 1.9);
+      let y = edge;
+      ids.forEach((i, ri) => { cells[i] = { x, y, w: cw, h: hs[ri], col: ci, row: ri }; y += hs[ri] + gut; });
+      xr = x - gut;
+    });
+    return { cells, fw, edge, gut, inner };
   };
-  const strokes = ortho.map(s => {
-    const horiz = s.length >= 2 && Math.abs(s[0][1] - s[1][1]) < 0.5;
-    return { horiz, pts: s.map(p => [mapVal(p[0], AX, TX, 13), mapVal(p[1], AY, TY, 13), p[2] || 0]) };
+  const spacing = (g, r) => Math.min(g.w > 0.5 ? r.w / g.w : r.w, g.h > 0.5 ? r.h / g.h : r.h);
+  let S = P * 0.07, w = S * o.weight, geo;
+  for (let pass = 0; pass < 6; pass++) {
+    geo = build(S, w);
+    const own = list.map((c, i) => c.glyph ? spacing(c.glyph, geo.cells[i]) : Infinity).filter(Number.isFinite).sort((a, b) => a - b);
+    const cell = Math.min(...geo.cells.map(c => Math.min(c.w, c.h)));
+    const s = own.length ? Math.min(own[0] * 1.02, cell / 3.6, P * 0.1) : P * 0.07;
+    S = mix(S, s, 0.8);
+    w = S * o.weight;
+  }
+  geo = build(S, w);
+  const items = list.map((c, i) => {
+    const r = geo.cells[i], g = c.glyph;
+    if (!g) return { ch: c.ch, cell: r, polys: [], missing: true, S, w };
+    const own = Math.min(spacing(g, r), S * 1.7);
+    const Sc = Math.max(S * 0.9, mix(S, own, 0.8));
+    // open characters are cut a little bolder, as on Han seals
+    const wc = w * mix(1, own / S, zhu ? 0.35 : 0.55);
+    const X = v => r.x + (g.w > 0.01 ? v / g.w : 0.5) * r.w, Y = v => r.y + (g.h > 0.01 ? v / g.h : 0.5) * r.h;
+    const polys = g.s.map(s => s.map(p => [X(p[0]), Y(p[1])]));
+    return { ch: c.ch, cell: r, polys, S: Sc, w: wc, fold: Math.max(Sc, own * 0.8) };
   });
-  return { strokes, gx: minGap(TX), gy: minGap(TY), nx: AX.length, ny: AY.length };
+  return { P, zhu, S, w, items, ...geo, margin, grid, cols };
 }
 
 // ---- folding free ends into empty space -------------------------------------
 
+function boxDist(px, py, a, b) {
+  const x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0], b[0]), y0 = Math.min(a[1], b[1]), y1 = Math.max(a[1], b[1]);
+  return Math.hypot(Math.max(x0 - px, 0, px - x1), Math.max(y0 - py, 0, py - y1));
+}
+
+const runs = polys => {
+  const L = [];
+  polys.forEach((s, k) => { for (let i = 0; i < s.length - 1; i++) L.push({ k, i, a: s[i], b: s[i + 1] }); });
+  return L;
+};
+
+// Free stroke ends bend (once, or in a key pattern when density is high)
+// into the emptiest space beside them.
 function foldChar(polys, r, S, density, rand) {
-  if (density <= 0.001) return polys;
-  const g = Math.max(2, S / 3);
-  const nx = Math.ceil(r.w / g) + 1, ny = Math.ceil(r.h / g) + 1;
-  const dist = new Float32Array(nx * ny).fill(1e9);
-  const cellPt = (i, j) => [r.x + i * g, r.y + j * g];
-  const stamp = (a, b) => {
-    const x0 = Math.max(0, Math.floor((Math.min(a[0], b[0]) - r.x - 3 * S) / g));
-    const x1 = Math.min(nx - 1, Math.ceil((Math.max(a[0], b[0]) - r.x + 3 * S) / g));
-    const y0 = Math.max(0, Math.floor((Math.min(a[1], b[1]) - r.y - 3 * S) / g));
-    const y1 = Math.min(ny - 1, Math.ceil((Math.max(a[1], b[1]) - r.y + 3 * S) / g));
-    for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) {
-      const d = segDist(cellPt(i, j), a, b);
-      if (d < dist[j * nx + i]) dist[j * nx + i] = d;
-    }
-  };
-  for (const s of polys) for (let i = 0; i < s.length - 1; i++) stamp(s[i], s[i + 1]);
-  // Cells that cannot be reached from the cell's border without crossing ink
-  // are inside a box (like 口); folds leave those alone.
-  const shut = new Uint8Array(nx * ny);
-  {
-    const wall = S * 0.5, seen = new Uint8Array(nx * ny), q = [];
-    for (let i = 0; i < nx; i++) for (const j of [0, ny - 1]) q.push(j * nx + i);
-    for (let j = 0; j < ny; j++) for (const i of [0, nx - 1]) q.push(j * nx + i);
-    while (q.length) {
-      const k = q.pop();
-      if (seen[k] || dist[k] < wall) continue;
-      seen[k] = 1;
-      const i = k % nx, j = (k - i) / nx;
-      if (i > 0) q.push(k - 1); if (i < nx - 1) q.push(k + 1);
-      if (j > 0) q.push(k - nx); if (j < ny - 1) q.push(k + nx);
-    }
-    // Only small boxes stay empty; a big enclosed field may still take folds.
-    const lab = new Int32Array(nx * ny).fill(-1);
-    for (let k0 = 0; k0 < nx * ny; k0++) {
-      if (seen[k0] || dist[k0] < wall || lab[k0] >= 0) continue;
-      const comp = [], st = [k0];
-      lab[k0] = k0;
-      while (st.length) {
-        const k = st.pop(); comp.push(k);
-        const i = k % nx, j = (k - i) / nx;
-        for (const n of [i > 0 ? k - 1 : -1, i < nx - 1 ? k + 1 : -1, j > 0 ? k - nx : -1, j < ny - 1 ? k + nx : -1]) {
-          if (n < 0 || seen[n] || dist[n] < wall || lab[n] >= 0) continue;
-          lab[n] = k0; st.push(n);
-        }
-      }
-      if (comp.length * g * g < 7 * S * S) for (const k of comp) shut[k] = 1;
-    }
-  }
-  const segs = () => {
-    const L = [];
-    polys.forEach((s, k) => { for (let i = 0; i < s.length - 1; i++) L.push({ k, i, a: s[i], b: s[i + 1] }); });
-    return L;
-  };
-  const inside = (p) => p[0] >= r.x - 0.5 && p[0] <= r.x + r.w + 0.5 && p[1] >= r.y - 0.5 && p[1] <= r.y + r.h + 0.5;
-  const minD = S * 0.92;
-  // How far can we go from P along dir before getting too close to anything?
-  const free = (L, P, dir, skip, extra) => {
+  if (density <= 0.01) return polys;
+  polys = polys.map(s => s.map(p => p.slice()));
+  const g = S / 3, minD = S * 0.9;
+  const inside = (x, y) => x > r.x - 1 && x < r.x + r.w + 1 && y > r.y - 1 && y < r.y + r.h + 1;
+  const free = (L, P, d, skip, extra) => {
     let len = 0;
-    for (let t = g; ; t += g) {
-      const q = [P[0] + dir[0] * t, P[1] + dir[1] * t];
-      if (!inside(q)) break;
+    for (let t = g; t < r.w + r.h; t += g) {
+      const x = P[0] + d[0] * t, y = P[1] + d[1] * t;
+      if (!inside(x, y)) break;
       let ok = true;
-      for (const s of L) {
-        if (s === skip) continue;
-        if (segDist(q, s.a, s.b) < minD) { ok = false; break; }
-      }
-      if (ok && extra) for (const e of extra) if (segDist(q, e[0], e[1]) < minD) { ok = false; break; }
+      for (const s of L) if (s !== skip && boxDist(x, y, s.a, s.b) < minD) { ok = false; break; }
+      if (ok && extra) for (const e of extra) if (boxDist(x, y, e[0], e[1]) < minD) { ok = false; break; }
       if (!ok) break;
       len = t;
     }
     return len;
   };
-  const empty = S * 1.05, cover = S * 0.55;
-  const gainOf = (path) => {
-    let n = 0;
-    const xs = path.map(p => p[0]), ys = path.map(p => p[1]);
-    const x0 = Math.max(0, Math.floor((Math.min(...xs) - r.x - cover) / g));
-    const x1 = Math.min(nx - 1, Math.ceil((Math.max(...xs) - r.x + cover) / g));
-    const y0 = Math.max(0, Math.floor((Math.min(...ys) - r.y - cover) / g));
-    const y1 = Math.min(ny - 1, Math.ceil((Math.max(...ys) - r.y + cover) / g));
-    for (let j = y0; j <= y1; j++) for (let i = x0; i <= x1; i++) {
-      if (dist[j * nx + i] <= empty || shut[j * nx + i]) continue;
-      const c = cellPt(i, j);
-      let d = 1e9;
-      for (let k = 0; k < path.length - 1; k++) d = Math.min(d, segDist(c, path[k], path[k + 1]));
-      if (d <= cover) n++;
+  // An end walled in on all four sides (the bar in 日) keeps its shape.
+  const boxed = (L, E) => {
+    let l = 0, h = 0, t = 0, b = 0;
+    for (const { a, b: c } of L) {
+      const x0 = Math.min(a[0], c[0]), x1 = Math.max(a[0], c[0]), y0 = Math.min(a[1], c[1]), y1 = Math.max(a[1], c[1]);
+      if (y0 <= E[1] && E[1] <= y1) { if (x1 < E[0] - 1) l = 1; if (x0 > E[0] + 1) h = 1; }
+      if (x0 <= E[0] && E[0] <= x1) { if (y1 < E[1] - 1) t = 1; if (y0 > E[1] + 1) b = 1; }
     }
-    return n * g * g;
+    return l + h + t + b === 4;
   };
-  const snapLen = (l) => Math.floor(l / S + 1e-6) * S;
-  const maxIter = Math.round(4 + density * 46);
-  const thr = (1.15 - density) * 1.8 * S * S + 0.25 * S * S;
+  const maxIter = Math.round(1 + density * 14), minLen = S * mix(2.4, 1.0, density);
   for (let it = 0; it < maxIter; it++) {
-    const L = segs();
+    const L = runs(polys);
     let best = null;
     polys.forEach((s, k) => {
-      if (s.length < 2) return;
+      if (s.length > 2 + Math.round(density * 5)) return;
       for (const atEnd of [false, true]) {
-        const E = atEnd ? s[s.length - 1] : s[0];
-        const F = atEnd ? s[s.length - 2] : s[1];
+        const E = atEnd ? s[s.length - 1] : s[0], F = atEnd ? s[s.length - 2] : s[1];
         const own = L.find(q => q.k === k && q.i === (atEnd ? s.length - 2 : 0));
-        let joint = false;
-        for (const q of L) if (q.k !== k && segDist(E, q.a, q.b) < S * 0.75) { joint = true; break; }
-        if (joint) continue;
-        // an end already resting on the cell edge stays put
-        const edgeGap = Math.min(E[0] - r.x, r.x + r.w - E[0], E[1] - r.y, r.y + r.h - E[1]);
-        if (edgeGap < S * 0.3) continue;
-        const len0 = hyp(F, E) || 1;
-        const d = [(E[0] - F[0]) / len0, (E[1] - F[1]) / len0];
-        const cands = [];
-        const ls = free(L, E, d, own);
-        if (ls >= S * 0.8) cands.push([E, [E[0] + d[0] * ls, E[1] + d[1] * ls]]);
-        for (let l = S; l < ls - S * 0.5; l += S) cands.push([E, [E[0] + d[0] * l, E[1] + d[1] * l]]);
+        if (L.some(q => q !== own && boxDist(E[0], E[1], q.a, q.b) < S * 0.6)) continue;
+        if (density < 0.75 && boxed(L, E)) continue;
+        const l0 = Math.hypot(E[0] - F[0], E[1] - F[1]) || 1, d = [(E[0] - F[0]) / l0, (E[1] - F[1]) / l0];
         for (const sg of [1, -1]) {
-          const p = [-d[1] * sg, d[0] * sg];
-          const lmax = snapLen(free(L, E, p, own));
-          for (let l1 = S; l1 <= lmax + 1e-6; l1 += S) {
-            const C = [E[0] + p[0] * l1, E[1] + p[1] * l1];
-            cands.push([E, C]);
-            if (density < 0.85) continue; // doubling back (spirals) only at the top of the slider
-            for (const back of [-1, 1]) {
-              const d2 = [d[0] * back, d[1] * back];
-              const l2 = free(L, C, d2, own, [[E, C]]);
-              if (l2 >= S) cands.push([E, C, [C[0] + d2[0] * l2, C[1] + d2[1] * l2]]);
-            }
+          const p = [-d[1] * sg, d[0] * sg], l1 = free(L, E, p, own);
+          if (l1 < minLen) continue;
+          const C = [E[0] + p[0] * l1, E[1] + p[1] * l1];
+          let path = [C], len = l1;
+          if (density > 0.55 && l1 > S * 1.6) {
+            const back = [-d[0], -d[1]], l2 = free(L, C, back, own, [[E, C]]);
+            if (l2 > S * 1.2) { path.push([C[0] + back[0] * l2, C[1] + back[1] * l2]); len += l2; }
           }
-        }
-        for (const c of cands) {
-          let len = 0;
-          for (let i = 1; i < c.length; i++) len += hyp(c[i - 1], c[i]);
-          const gain = gainOf(c);
-          if (gain < thr || gain < len * S * 0.4) continue;
-          const shape = c.length === 2 ? (Math.abs(c[1][0] - c[0][0]) * d[1] === 0 && Math.abs(c[1][1] - c[0][1]) * d[0] === 0 ? 1.5 : 0.8) : 0.35;
-          const score = gain * shape * (0.85 + rand() * 0.3);
-          if (!best || score > best.score) best = { score, k, atEnd, c };
+          const score = len * (0.8 + rand() * 0.4);
+          if (!best || score > best.score) best = { score, k, atEnd, path };
         }
       }
     });
     if (!best) break;
     const s = polys[best.k];
-    const add = best.c.slice(1);
-    if (best.atEnd) s.push(...add); else s.unshift(...add.reverse());
-    polys[best.k] = tidy(s);
-    for (let i = 0; i < best.c.length - 1; i++) stamp(best.c[i], best.c[i + 1]);
+    if (best.atEnd) s.push(...best.path); else s.unshift(...best.path.reverse());
   }
   return polys;
 }
 
-// Drop tiny end legs and flatten small jogs left over from straightening.
-function cleanStubs(pts, S) {
-  let p = tidy(pts, 0.5);
-  const len = (i) => hyp(p[i], p[i + 1]);
-  while (p.length > 2 && len(p.length - 2) < S * 0.45) p.pop();
-  while (p.length > 2 && len(0) < S * 0.45) p.shift();
-  for (let i = 1; i < p.length - 2; i++) {
-    if (len(i) >= S * 0.38) continue;
-    const jogV = Math.abs(p[i][0] - p[i + 1][0]) < 0.5; // jog runs vertically -> y differs
-    const ax = jogV ? 1 : 0;
-    const v = (p[i][ax] + p[i + 1][ax]) / 2;
-    p[i][ax] = v; p[i + 1][ax] = v; p[i - 1][ax] = v; p[i + 2][ax] = v;
-    p = tidy(p, 0.5);
-    i = 0;
-  }
-  return p;
-}
+// ---- strokes as distance-field pieces ---------------------------------------
 
-// Free ends with open space all the way to the cell edge run out to it,
-// so lines span their cell as on Han seals (王's bars reach both sides).
-function reachEdges(polys, r, S) {
-  const minD = S * 0.92, step = S / 4;
-  const segs = [];
-  polys.forEach((s, k) => { for (let i = 0; i < s.length - 1; i++) segs.push({ k, i, a: s[i], b: s[i + 1] }); });
-  polys.forEach((s, k) => {
-    if (s.length < 2) return;
-    for (const atEnd of [false, true]) {
-      const E = atEnd ? s[s.length - 1] : s[0], F = atEnd ? s[s.length - 2] : s[1];
-      const ax = Math.abs(E[0] - F[0]) > Math.abs(E[1] - F[1]) ? 0 : 1, ox = 1 - ax;
-      const dir = Math.sign(E[ax] - F[ax]) || 1;
-      const lo = ax === 0 ? r.x : r.y, hi = ax === 0 ? r.x + r.w : r.y + r.h;
-      const far = dir > 0 ? hi - E[ax] : E[ax] - lo;
-      if (far < step) continue;
-      const own = atEnd ? s.length - 2 : 0;
-      let ok = true;
-      for (let t = step; t <= far + 0.01 && ok; t += step) {
-        const q = [E[0], E[1]];
-        q[ax] += dir * Math.min(t, far);
-        for (const g of segs) {
-          if (g.k === k && g.i === own) continue;
-          if (segDist(q, g.a, g.b) < minD) { ok = false; break; }
-        }
-      }
-      if (ok) E[ax] += dir * far;
-    }
-  });
-  return polys;
-}
-
-// Ends that stop just short of a crossing line or the cell edge are carried on
-// until they touch it, as on cast seals where few strokes hang loose.
-function joinEnds(polys, r, S, w, reach) {
-  if (reach <= 0) return polys;
-  const segs = [];
-  polys.forEach((s, k) => { for (let i = 0; i < s.length - 1; i++) segs.push({ k, i, a: s[i], b: s[i + 1] }); });
-  polys.forEach((s, k) => {
-    if (s.length < 2) return;
-    for (const atEnd of [false, true]) {
-      const E = atEnd ? s[s.length - 1] : s[0], F = atEnd ? s[s.length - 2] : s[1];
-      const ax = Math.abs(E[0] - F[0]) > Math.abs(E[1] - F[1]) ? 0 : 1, ox = 1 - ax;
-      const dir = Math.sign(E[ax] - F[ax]) || 1;
-      let best = null;
-      for (const q of segs) {
-        if (q.k === k && (q.i === (atEnd ? s.length - 2 : 0))) continue;
-        const qax = Math.abs(q.a[0] - q.b[0]) > Math.abs(q.a[1] - q.b[1]) ? 0 : 1;
-        if (qax === ax) continue; // only lines that cross our path
-        const lo = Math.min(q.a[ox], q.b[ox]) - w * 0.3, hi = Math.max(q.a[ox], q.b[ox]) + w * 0.3;
-        if (E[ox] < lo || E[ox] > hi) continue;
-        const t = (q.a[ax] - E[ax]) * dir;
-        if (t > w * 0.45 && t <= reach * S && (!best || t < best)) best = t;
-      }
-      const edgeT = dir > 0 ? (ax === 0 ? r.x + r.w : r.y + r.h) - E[ax] : E[ax] - (ax === 0 ? r.x : r.y);
-      if (best === null && edgeT > w * 0.3 && edgeT <= reach * S * 0.8) best = edgeT;
-      if (best !== null) E[ax] += best * dir;
-    }
-  });
-  return polys;
-}
-
-// ---- seal layout -----------------------------------------------------------
-
-const COLS = { 1: [1], 2: [1, 1], 3: [1, 2], 4: [2, 2], 5: [1, 2, 2], 6: [2, 2, 2], 7: [3, 2, 2], 8: [3, 3, 2], 9: [3, 3, 3] };
-
-// chars: [{ch, strokes}] (strokes null when missing). Returns geometry in px.
-export function layoutSeal(chars, o) {
-  const P = o.size, n = Math.max(1, Math.min(9, chars.length));
-  const zhu = o.style !== 'bai';
-  const prepared = chars.slice(0, n).map(c => c.strokes ? normalise(c.strokes.map(orthoStroke), o.fill) : null);
-  const spec = COLS[n];
-  const grid = zhu && o.grid;
-  // How many line slots a character needs across (x) and down (y).
-  const need = prepared.map(p => p ? { x: Math.max(1, p.nx - 1) + 1.2, y: Math.max(1, p.ny - 1) + 1.2 } : { x: 3, y: 3 });
-  const share = (vals, total) => {
-    // proportional to need, but never more than 1.6x apart
-    const mx = Math.max(...vals), v = vals.map(x => Math.max(x, mx / 1.6));
-    const sum = v.reduce((a, b) => a + b, 0);
-    return v.map(x => total * x / sum);
-  };
-  const build = (S, w) => {
-    const fw = zhu ? w * 1.25 : 0;
-    const edge = zhu ? P * 0.035 + fw : P * 0.035; // paper margin (+ frame)
-    // red gap between border and strokes = red gap between strokes
-    const ix = edge + (S - w) + w / 2, inner = P - 2 * ix;
-    const gut = grid ? S * 2 : S * 1.25;
-    let k = 0;
-    const colIdx = spec.map(rows => { const a = []; for (let r = 0; r < rows; r++) a.push(k++); return a; });
-    const cws = share(colIdx.map(ids => Math.max(...ids.map(i => need[i].x))), inner - gut * (spec.length - 1));
-    const cells = [];
-    let xr = ix + inner;
-    colIdx.forEach((ids, ci) => {
-      const cw = cws[ci], x = xr - cw;
-      const hs = share(ids.map(i => need[i].y), inner - gut * (ids.length - 1));
-      let y = ix;
-      ids.forEach((i, ri) => { cells.push({ x, y, w: cw, h: hs[ri], col: ci, row: ri }); y += hs[ri] + gut; });
-      xr = x - gut;
-    });
-    return { cells, fw, edge, gut };
-  };
-  // First pass with a guess, then settle stroke weight from the line gaps.
-  let S = P * 0.06, w = S * o.weight, geo;
-  for (let pass = 0; pass < 3; pass++) {
-    geo = build(S, w);
-    const gaps = [];
-    prepared.forEach((p, i) => {
-      if (!p) return;
-      const c = geo.cells[i];
-      gaps.push(Math.min(p.gx * c.w, p.gy * c.h));
-    });
-    gaps.sort((a, b) => a - b);
-    const med = gaps.length ? gaps[gaps.length >> 1] : P * 0.08;
-    let s = gaps.length ? Math.max(gaps[0], med * 0.92) : med;
-    const cellMin = Math.min(...geo.cells.map(c => Math.min(c.w, c.h)));
-    s = Math.min(s, cellMin / 5.5, (cellMin * 0.15) / o.weight, (P * 0.86) / 13);
-    S = s; w = S * o.weight;
-  }
-  geo = build(S, w);
-  const rand = rng(o.seed || 1);
-  const items = prepared.map((p, i) => {
-    const r = geo.cells[i];
-    if (!p) return { cell: r, polys: [], missing: true, ch: chars[i].ch };
-    let polys = p.strokes.map(st => {
-      let pts = tidy(st.pts.map(q => [r.x + q[0] * r.w, r.y + q[1] * r.h, q[2]]), 0.5);
-      if (pts.length < 2) {
-        const c = pts[0] || st.pts[0];
-        const h = S * 0.45;
-        pts = st.horiz ? [[Math.max(r.x, c[0] - h), c[1]], [Math.min(r.x + r.w, c[0] + h), c[1]]]
-          : [[c[0], Math.max(r.y, c[1] - h)], [c[0], Math.min(r.y + r.h, c[1] + h)]];
-      }
-      return pts;
-    });
-    // Sparse characters get a little more room per line and heavier strokes,
-    // as simple characters on Han seals are cut bolder.
-    const own = Math.min(p.gx * r.w, p.gy * r.h);
-    const Sc = Math.min(S * 1.3, Math.max(S, own * 0.85));
-    const wc = Sc * o.weight;
-    polys = polys.map(pl => cleanStubs(pl, Sc));
-    if ((o.fill ?? 1) > 0.5) polys = reachEdges(polys, r, Sc);
-    polys = foldChar(polys, r, Sc, o.folds, rand);
-    polys = joinEnds(polys, r, Sc, wc, o.join ?? 1.6);
-    return { cell: r, polys, ch: chars[i].ch, w: wc, S: Sc };
-  });
-  return { P, zhu, S, w, items, ...geo, grid, spec };
-}
-
-// ---- drawing ---------------------------------------------------------------
-
-function roundedPoly(ctx, pts, rad, soft) {
-  ctx.moveTo(pts[0][0], pts[0][1]);
-  for (let i = 1; i < pts.length - 1; i++) {
-    const a = pts[i - 1], b = pts[i], c = pts[i + 1];
-    const want = b[2] ? Math.max(rad, soft) : rad;
-    const rr = Math.min(want, hyp(a, b) * (i === 1 ? 0.9 : 0.5), hyp(b, c) * (i === pts.length - 2 ? 0.9 : 0.5));
-    ctx.arcTo(b[0], b[1], c[0], c[1], rr);
-  }
-  const z = pts[pts.length - 1];
-  ctx.lineTo(z[0], z[1]);
-}
-
-function roundRect(ctx, x, y, w, h, r) {
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-
-// Centre line of a polyline with its corners turned into arcs, as dense points.
-function densify(pts, rad, soft, step) {
-  const out = [];
-  let leg = 0;
-  const line = (a, b) => {
-    const n = Math.max(1, Math.ceil(hyp(a, b) / step));
-    for (let k = out.length ? 1 : 0; k <= n; k++) out.push([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n, leg]);
-  };
-  let cur = pts[0];
-  for (let i = 1; i < pts.length - 1; i++) {
-    leg = i - 1;
-    const a = pts[i - 1], b = pts[i], c = pts[i + 1];
-    const want = b[2] ? Math.max(rad, soft) : rad;
-    const lab = hyp(a, b), lbc = hyp(b, c);
-    const rr = Math.min(want, lab * (i === 1 ? 0.9 : 0.5), lbc * (i === pts.length - 2 ? 0.9 : 0.5));
-    const t1 = [b[0] - (b[0] - a[0]) / lab * rr, b[1] - (b[1] - a[1]) / lab * rr];
-    const t2 = [b[0] + (c[0] - b[0]) / lbc * rr, b[1] + (c[1] - b[1]) / lbc * rr];
-    line(cur, t1);
-    const n = Math.max(2, Math.ceil(rr * 1.6 / step));
-    for (let k = 1; k <= n; k++) {
-      const u = k / n, v = 1 - u;
-      out.push([v * v * t1[0] + 2 * v * u * b[0] + u * u * t2[0], v * v * t1[1] + 2 * v * u * b[1] + u * u * t2[1], u < 0.5 ? i - 1 : i]);
-    }
-    cur = t2;
-  }
-  leg = pts.length - 2;
-  line(cur, pts[pts.length - 1]);
-  return out;
-}
-
-// Draws a path as a hand-cut line: the centre wanders a little and the
-// width swells and thins, so long strokes are not ruler-straight.
-function handLine(ctx, pts, w, hand, noise, key, S, base) {
-  const n = pts.length;
-  if (n < 2) return;
-  let t = 0;
-  const q = [], ws = [];
-  for (let k = 0; k < n; k++) {
-    if (k) t += hyp(pts[k - 1], pts[k]);
-    const a = pts[Math.max(0, k - 1)], b = pts[Math.min(n - 1, k + 1)];
-    const L = hyp(a, b) || 1, nx = -(b[1] - a[1]) / L, ny = (b[0] - a[0]) / L;
-    const d = hand * w * (0.09 * noise(t / (2.2 * S) * 64, key) + 0.07 * noise(t / (6 * S) * 64, key + 50));
-    q.push([pts[k][0] + nx * d, pts[k][1] + ny * d]);
-    ws.push((base ? base[k] : w) * (1 + hand * 0.16 * noise(t / (1.4 * S) * 64, key + 100)));
-  }
-  for (let k = 1; k < n; k++) {
-    ctx.beginPath();
-    ctx.lineWidth = (ws[k - 1] + ws[k]) / 2;
-    ctx.moveTo(q[k - 1][0], q[k - 1][1]);
-    ctx.lineTo(q[k][0], q[k][1]);
-    ctx.stroke();
-  }
-}
-
-// Draws the ink (opaque black) of the seal onto ctx.
-export function drawMask(ctx, L, o) {
-  const { P, w, fw, edge, zhu } = L;
-  ctx.clearRect(0, 0, P, P);
-  ctx.lineCap = o.caps === 'round' ? 'round' : 'square';
-  ctx.lineJoin = 'round';
-  // corner radius measured on the stroke's centre line; at 1 a corner
-  // turns in a full arc as wide as one line gap
-  const rad = L.S * (0.15 + 0.95 * (o.round ?? 0.6));
-  const hand = o.hand ?? 0.5, step = Math.max(2, w / 4);
-  const noise = valueNoise((o.seed || 1) * 13 + 5, 64);
-  let key = 0;
-  // Every stroke as dense points, with all centre-line legs for spacing checks.
-  const all = [];
-  const legs = [];
-  L.items.forEach((it, ii) => it.polys.forEach((s, si) => {
-    if (s.length < 2) return;
-    const iw = it.w || w, iS = it.S || L.S;
-    const id = all.length;
-    all.push({ pts: densify(s, rad * iS / L.S, iS * 1.8, step), w: iw, S: iS });
-    for (let i = 0; i < s.length - 1; i++) legs.push({ id, i, a: s[i], b: s[i + 1], w: iw });
+// Every run becomes a box with its own half-width on each side; corners become
+// arcs. Sides next to open space are cut wider so the gaps stay even.
+function pieces(L, o) {
+  const out = [], all = [];
+  const R = rng((o.seed || 1) * 97 + 3), hand = o.hand ?? 0.5, swell = o.swell ?? (L.zhu ? 0.35 : 0.8);
+  L.items.forEach((it, ii) => runs(it.polys).forEach(q => {
+    const lvl = Math.abs(q.a[1] - q.b[1]) < Math.abs(q.a[0] - q.b[0]);
+    all.push({ ...q, ii, it, lvl, x0: Math.min(q.a[0], q.b[0]), x1: Math.max(q.a[0], q.b[0]), y0: Math.min(q.a[1], q.b[1]), y1: Math.max(q.a[1], q.b[1]) });
   }));
-  // Strokes swell into the free space beside them, keeping the base gap,
-  // as cut seals thicken lines where there is room.
-  const swell = o.swell ?? 0.6;
-  const fm = zhu ? edge - fw / 2 : P * 0.035;
-  for (const st of all) {
-    const id = all.indexOf(st), gap = st.S - st.w, maxW = st.w * (1 + 0.9 * swell);
-    const raw = st.pts.map(p => {
-      let h = maxW / 2;
-      for (const q of legs) {
-        if (q.id === id && Math.abs(q.i - p[2]) < 2) continue;
-        const d = segDist(p, q.a, q.b);
-        if (d < maxW * 1.5 + gap) h = Math.min(h, (d - gap) / 2);
+  const lo = L.edge - L.w / 2, hi = L.P - lo;
+  for (const q of all) {
+    const w = q.it.w, h = w / 2, gap = L.S - L.w, cap = h * (1 + swell), sides = [];
+    for (const sg of [-1, 1]) {
+      const c = q.lvl ? q.y0 : q.x0, a0 = q.lvl ? q.x0 : q.y0, a1 = q.lvl ? q.x1 : q.y1;
+      let room = cap;
+      const wall = sg > 0 ? hi - c : c - lo;
+      room = Math.min(room, Math.max(wall, h));
+      for (const t of all) {
+        if (t === q) continue;
+        const b0 = q.lvl ? t.x0 : t.y0, b1 = q.lvl ? t.x1 : t.y1;
+        if (Math.min(a1, b1) - Math.max(a0, b0) < (t.lvl === q.lvl ? -h : -h * 0.6)) continue;
+        const near = q.lvl ? (sg > 0 ? t.y0 - c : c - t.y1) : (sg > 0 ? t.x0 - c : c - t.x1);
+        if (near < 1) continue;      // touches or crosses us
+        if (t.lvl === q.lvl) room = Math.min(room, Math.max(h * 0.9, (near - gap) / 2));
+        else room = Math.min(room, Math.max(h * 0.9, near - gap - t.it.w / 2));
       }
-      const de = Math.min(p[0] - fm, p[1] - fm, P - fm - p[0], P - fm - p[1]);
-      h = Math.min(h, de - (zhu ? fw / 2 : 0) - gap);
-      return Math.max(st.w, Math.min(maxW, 2 * h));
-    });
-    const win = Math.max(1, Math.round(st.S * 1.0 / step));
-    st.base = raw.map((_, k) => {
-      let a = 0, n = 0;
-      for (let j = Math.max(0, k - win); j <= Math.min(raw.length - 1, k + win); j++) { a += raw[j]; n++; }
-      return Math.min(raw[k] * 1.08, a / n);
-    }).map(v => swell > 0 ? v : st.w);
+      sides.push(room * (1 + hand * 0.09 * (R() * 2 - 1)));
+    }
+    q.side = sides;
   }
-  const strokes = () => {
-    for (const st of all) handLine(ctx, st.pts, st.w, hand, noise, (key += 7.3), st.S, st.base);
+  const touch = (E, k, ii) => {
+    for (const t of all) {
+      if (t.ii !== ii || t.k === k) continue;
+      if (boxDist(E[0], E[1], t.a, t.b) < 1) return true;
+    }
+    return false;
   };
-  const m = zhu ? edge - fw / 2 : P * 0.035;
-  const loop = [[P / 2, m], [P - m, m], [P - m, P - m], [m, P - m], [m, m], [P / 2, m]];
-  if (zhu) {
-    ctx.strokeStyle = '#000';
-    handLine(ctx, densify(loop, fw * 0.8, 0, step), fw, hand * 0.8, noise, 900, L.S * 1.5);
-    if (L.grid) {
-      ctx.lineWidth = w * 0.8;
-      ctx.lineCap = 'butt';
-      ctx.beginPath();
-      const cells = L.items.map(it => it.cell);
-      const cols = L.spec.length;
-      for (let ci = 0; ci < cols - 1; ci++) {
-        const c = cells.find(q => q.col === ci);
-        const x = c.x - L.gut / 2;
-        ctx.moveTo(x, m); ctx.lineTo(x, P - m);
+  for (const it of L.items) {
+    const ii = L.items.indexOf(it);
+    it.polys.forEach((s, k) => {
+      const mine = all.filter(q => q.ii === ii && q.k === k);
+      const rad = [];
+      for (let i = 1; i < s.length - 1; i++) {
+        const a = Math.hypot(s[i][0] - s[i - 1][0], s[i][1] - s[i - 1][1]), b = Math.hypot(s[i][0] - s[i + 1][0], s[i][1] - s[i + 1][1]);
+        rad[i] = Math.min((o.round ?? 0.4) * it.S * 0.95, a * (i === 1 ? 0.95 : 0.48), b * (i === s.length - 2 ? 0.95 : 0.48));
       }
-      for (const c of cells) if (c.row > 0) {
-        const y = c.y - L.gut / 2;
-        ctx.moveTo(c.x - L.gut / 2, y); ctx.lineTo(c.x + c.w + L.gut / 2, y);
-      }
-      ctx.stroke();
-      ctx.lineCap = 'round';
-    }
-    strokes();
-  } else {
-    // the block's edge wanders a little too
-    const edgePts = densify(loop, P * 0.012, 0, step);
-    ctx.fillStyle = '#000';
-    ctx.beginPath();
-    edgePts.forEach((p, k) => {
-      const c = P / 2, dx = p[0] - c, dy = p[1] - c, L2 = Math.hypot(dx, dy) || 1;
-      const d = hand * w * 0.12 * noise(k * 0.9, 700);
-      const x = p[0] + dx / L2 * d, y = p[1] + dy / L2 * d;
-      if (k) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+      mine.forEach((q, i) => {
+        const dir = q.lvl ? Math.sign(q.b[0] - q.a[0]) : Math.sign(q.b[1] - q.a[1]);
+        const len = q.lvl ? q.x1 - q.x0 : q.y1 - q.y0, h = it.w / 2;
+        const end = (at, first) => {
+          const inner = first ? i > 0 : i < mine.length - 1;
+          if (inner) {
+            const j = first ? i : i + 1, o2 = first ? s[j - 1] : s[j + 1], ax = q.lvl ? 1 : 0;
+            return { ext: -rad[j], cut: 0, open: false, joint: rad[j] >= 0.5, r: rad[j], in: Math.sign(o2[ax] - s[j][ax]) };
+          }
+          return touch(at, k, ii) ? { ext: 0, cut: 0, open: false }
+            : { ext: h * mix(0.85, 1.1, R()), cut: hand * 0.32 * (R() * 2 - 1), open: true };
+        };
+        let e0 = end(q.a, true), e1 = end(q.b, false);
+        if (dir < 0) [e0, e1] = [e1, e0];
+        out.push({ t: 0, lvl: q.lvl, c: q.lvl ? q.y0 : q.x0, a: q.lvl ? q.x0 : q.y0, b: q.lvl ? q.x1 : q.y1,
+          s0: q.side[0], s1: q.side[1], e0, e1, tw: hand * 0.12 * h * (R() * 2 - 1), len });
+        if (i < mine.length - 1) {
+          const n = mine[i + 1], C = s[i + 1], r = rad[i + 1];
+          if (r < 0.5) return;
+          const A = s[i], B = s[i + 2];
+          const ux = Math.sign(A[0] - C[0]) || Math.sign(B[0] - C[0]), uy = Math.sign(A[1] - C[1]) || Math.sign(B[1] - C[1]);
+          // width outside / inside the bend, blended between the two runs
+          const so = p => (p.lvl ? (uy > 0 ? p.side[0] : p.side[1]) : (ux > 0 ? p.side[0] : p.side[1]));
+          const si = p => (p.lvl ? (uy > 0 ? p.side[1] : p.side[0]) : (ux > 0 ? p.side[1] : p.side[0]));
+          const [H, V] = q.lvl ? [q, n] : [n, q];
+          out.push({ t: 1, cx: C[0] + ux * r, cy: C[1] + uy * r, r, ux, uy, oh: so(H), ov: so(V), ih: si(H), iv: si(V) });
+        }
+      });
     });
-    ctx.closePath();
-    ctx.fill();
-    ctx.globalCompositeOperation = 'destination-out';
-    ctx.strokeStyle = '#000';
-    strokes();
-    ctx.globalCompositeOperation = 'source-over';
-  }
-}
-
-function valueNoise(seed, cell) {
-  const R = rng(seed);
-  const N = 256, tab = new Float32Array(N * N);
-  for (let i = 0; i < tab.length; i++) tab[i] = R() * 2 - 1;
-  return (x, y) => {
-    x /= cell; y /= cell;
-    const xi = Math.floor(x), yi = Math.floor(y);
-    const fx = x - xi, fy = y - yi;
-    const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
-    const i0 = xi & 255, j0 = yi & 255, i1 = (xi + 1) & 255, j1 = (yi + 1) & 255;
-    const a = tab[j0 * N + i0], b = tab[j0 * N + i1], c = tab[j1 * N + i0], d = tab[j1 * N + i1];
-    return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
-  };
-}
-
-function boxBlur(src, W, H, r) {
-  if (r < 1) return src;
-  const tmp = new Float32Array(W * H), out = new Float32Array(W * H), k = 2 * r + 1;
-  for (let y = 0; y < H; y++) {
-    let s = 0;
-    const row = y * W;
-    for (let x = -r; x <= r; x++) s += src[row + Math.min(W - 1, Math.max(0, x))];
-    for (let x = 0; x < W; x++) {
-      tmp[row + x] = s / k;
-      s += src[row + Math.min(W - 1, x + r + 1)] - src[row + Math.max(0, x - r)];
-    }
-  }
-  for (let x = 0; x < W; x++) {
-    let s = 0;
-    for (let y = -r; y <= r; y++) s += tmp[Math.min(H - 1, Math.max(0, y)) * W + x];
-    for (let y = 0; y < H; y++) {
-      out[y * W + x] = s / k;
-      s += tmp[Math.min(H - 1, y + r + 1) * W + x] - tmp[Math.max(0, y - r) * W + x];
-    }
   }
   return out;
 }
 
-// Turns the ink mask into a coloured, worn impression (in place on imageData).
-export function weather(img, o) {
-  const W = img.width, H = img.height, d = img.data;
-  const a = new Float32Array(W * H);
-  for (let i = 0; i < a.length; i++) a[i] = d[i * 4 + 3] / 255;
-  const wear = o.wear;
-  const r = Math.max(1, Math.round(W * (0.0012 + wear * 0.0035)));
-  const b = boxBlur(boxBlur(a, W, H, r), W, H, r);
-  const s = o.seed || 1;
-  const n1 = valueNoise(s * 7 + 1, W / 9), n2 = valueNoise(s * 7 + 2, W / 40);
-  const n3 = valueNoise(s * 7 + 3, W / 140), n4 = valueNoise(s * 7 + 4, W / 4);
-  const n5 = valueNoise(s * 7 + 5, W / 320);
-  const [cr, cg, cb] = o.color || [184, 36, 27];
-  const soft = 0.05;
-  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    const i = y * W + x;
-    const v = b[i];
-    if (v < 0.02 && wear < 0.05) { d[i * 4 + 3] = 0; continue; }
-    // closeness to the seal's outer edge, 1 at the edge
-    const e = Math.min(x, y, W - 1 - x, H - 1 - y) / W;
-    const bf = Math.max(0, 1 - e / 0.09);
-    let t = 0.5;
-    if (wear > 0) {
-      t += wear * (0.16 * n1(x, y) + 0.12 * n2(x, y) + 0.08 * n3(x, y));
-      t += wear * bf * bf * (0.55 * Math.max(0, n4(x, y) + 0.35));
-      t += wear * 0.25 * Math.max(0, n5(x, y) - 0.55) * 4;
+// Signed depth inside the strokes (positive inside), evaluated at warped points.
+function strokeField(L, o, WX, WY) {
+  const P = L.P, F = new Float32Array(P * P).fill(-1e3);
+  const kr = L.w * 0.5 * clamp(o.round ?? 0.4, 0, 1) * 0.7;   // softness of the cut ends' corners
+  const fil = L.w * 0.16 * (0.4 + (o.round ?? 0.4));          // fillet where strokes meet
+  for (const p of pieces(L, o)) {
+    let bx0, bx1, by0, by1;
+    const pad = 14 + L.S * 0.6;
+    if (p.t === 0) {
+      const a = p.a - Math.max(p.e0.ext, 0) - pad, b = p.b + Math.max(p.e1.ext, 0) + pad, c0 = p.c - p.s0 - pad, c1 = p.c + p.s1 + pad;
+      [bx0, bx1, by0, by1] = p.lvl ? [a, b, c0, c1] : [c0, c1, a, b];
+    } else {
+      const m = Math.max(p.oh, p.ov) + pad;
+      bx0 = Math.min(p.cx, p.cx - p.ux * (p.r + m)); bx1 = Math.max(p.cx, p.cx - p.ux * (p.r + m));
+      by0 = Math.min(p.cy, p.cy - p.uy * (p.r + m)); by1 = Math.max(p.cy, p.cy - p.uy * (p.r + m));
+      bx0 -= 10; bx1 += 10; by0 -= 10; by1 += 10;
     }
-    let al = (v - (t - soft)) / (2 * soft);
-    al = al < 0 ? 0 : al > 1 ? 1 : al * al * (3 - 2 * al);
-    const tex = 0.9 + 0.1 * n3(x + 999, y + 777);
-    d[i * 4] = cr; d[i * 4 + 1] = cg; d[i * 4 + 2] = cb;
-    d[i * 4 + 3] = Math.round(255 * al * tex);
+    bx0 = Math.max(0, Math.floor(bx0)); by0 = Math.max(0, Math.floor(by0));
+    bx1 = Math.min(P - 1, Math.ceil(bx1)); by1 = Math.min(P - 1, Math.ceil(by1));
+    const mid = (p.s0 + p.s1) / 2, cc = p.c + (p.s1 - p.s0) / 2;
+    const la = p.t === 0 ? p.a - p.e0.ext : 0, lb = p.t === 0 ? p.b + p.e1.ext : 0;
+    const half = (lb - la) / 2, lm = (la + lb) / 2;
+    for (let y = by0; y <= by1; y++) for (let x = bx0; x <= bx1; x++) {
+      const k = y * P + x, u = WX[k], v = WY[k];
+      let d;
+      if (p.t === 0) {
+        const s = p.lvl ? u : v, t = (p.lvl ? v : u) - cc;
+        if (half <= 0) continue;
+        const at = s - lm, hw = mid + p.tw * at / half;
+        const E = at < 0 ? p.e0 : p.e1, cut = E.cut, open = E.open;
+        if (E.joint) {
+          // inside the bend, a run wider than the arc reaches the corner itself
+          const lat = (p.lvl ? v : u) - p.c;
+          if (Math.abs(at) > half + (lat * E.in > E.r - 0.75 ? E.r : 0.75)) continue;
+          const j = hw - Math.abs(t);
+          if (j > F[k]) F[k] = F[k] <= -900 ? j : Math.max(F[k], j);
+          continue;
+        }
+        const kk = open ? Math.min(kr, hw * 0.9) : 0;
+        const ex = Math.abs(at) + cut * t - half + kk, ey = Math.abs(t) - hw + kk;
+        d = kk - (ex > 0 && ey > 0 ? Math.sqrt(ex * ex + ey * ey) : Math.max(ex, ey));
+      } else {
+        const du = (p.cx - u) * p.ux, dv = (p.cy - v) * p.uy;   // both positive in the arc's quadrant
+        if (du < -0.75 || dv < -0.75) continue;
+        const rr = Math.sqrt(du * du + dv * dv) || 1, th = clamp(du / rr, 0, 1);  // 1 at the upright run
+        const m = th * th, ho = p.oh + (p.ov - p.oh) * m, hi = p.ih + (p.iv - p.ih) * m;
+        d = Math.min(p.r + ho - rr, rr - (p.r - hi));
+      }
+      const f = F[k];
+      if (f <= -900) F[k] = d;
+      else {                                                     // smooth union
+        const h = Math.max(fil - Math.abs(f - d), 0) / fil;
+        F[k] = Math.max(f, d) + h * h * fil * 0.25;
+      }
+    }
+  }
+  return F;
+}
+
+function roundBox(x, y, c, h, r) {
+  const dx = Math.abs(x - c) - h + r, dy = Math.abs(y - c) - h + r;
+  return r - (dx > 0 && dy > 0 ? Math.hypot(dx, dy) : Math.max(dx, dy));
+}
+
+// ---- the print ----------------------------------------------------------------
+
+export const INKS = {
+  zhusha: { name: '朱砂', thin: [214, 74, 50], full: [186, 34, 26], deep: [138, 16, 16] },
+  zhubiao: { name: '朱磦', thin: [232, 104, 56], full: [212, 62, 30], deep: [168, 36, 20] },
+  chen: { name: '陈年', thin: [176, 82, 62], full: [146, 44, 34], deep: [104, 24, 22] },
+  mo: { name: '墨拓', thin: [92, 88, 84], full: [38, 36, 35], deep: [14, 13, 13] },
+};
+
+// Fills an ImageData with the finished impression on a transparent ground.
+export function printSeal(img, L, o) {
+  const P = L.P, D = img.data, seed = o.seed || 1, hand = o.hand ?? 0.5, wear = o.wear ?? 0.35, dry = o.dry ?? 0.4;
+  const u = P / 900, S = L.S, w = L.w, N = P * P;
+  const n1 = gradNoise(seed * 7 + 1), n2 = gradNoise(seed * 7 + 2), n3 = gradNoise(seed * 7 + 3), n4 = gradNoise(seed * 7 + 4);
+
+  // 1. the hand: the whole face leans and wanders a little
+  const amp = hand * S * 0.16;
+  const wob = (n, x, y) => amp * (n(x / (S * 5.2), y / (S * 5.2)) + 0.42 * n(x / (S * 1.9) + 40, y / (S * 1.9)));
+  const WX = coarse(P, 8, (x, y) => x + wob(n1, x, y)), WY = coarse(P, 8, (x, y) => y + wob(n2, x, y));
+  const F = strokeField(L, o, WX, WY);
+
+  // 2. knife edge: longer facets plus a fine burr
+  const kn = w * hand;
+  const facet = coarse(P, 4, (x, y) => kn * (0.075 * n3(x / (S * 0.85), y / (S * 0.85)) + 0.045 * n4(x / (S * 0.36), y / (S * 0.36))));
+
+  // 3. damage: broken corners and rim, chips, a hairline crack
+  const R = rng(seed * 53 + 11), m = L.margin, lo = m, hi = P - m;
+  const hits = [];
+  const nh = Math.round(wear * wear * 16 + wear * 9);
+  for (let i = 0; i < nh; i++) {
+    const side = Math.floor(R() * 4), corner = R() < 0.35, t = corner ? (R() < 0.5 ? R() * 0.06 : 1 - R() * 0.06) : R();
+    const a = lo + (hi - lo) * t, off = -S * 0.12 + R() * S * 0.2;
+    const p = side === 0 ? [a, lo + off] : side === 1 ? [a, hi - off] : side === 2 ? [lo + off, a] : [hi - off, a];
+    const big = (corner ? 1.5 : 1) * (0.25 + R() * R() * 1.5) * S * (0.35 + wear * 0.75);
+    const along = 1 + R() * 1.6;
+    hits.push({ x: p[0], y: p[1], rx: side < 2 ? big * along : big, ry: side < 2 ? big : big * along });
+  }
+  const ni = Math.round(wear * 8 * R());
+  for (let i = 0; i < ni; i++) {
+    const r = S * (0.12 + R() * R() * 0.4) * (0.4 + wear);
+    hits.push({ x: lo + R() * (hi - lo), y: lo + R() * (hi - lo), rx: r * (1 + R()), ry: r * (1 + R()) });
+  }
+  const crack = wear > 0.55 ? { a: R() * Math.PI, x: P * (0.3 + R() * 0.4), y: P * (0.3 + R() * 0.4), w: u * 5 * (wear - 0.5) } : null;
+  const crumble = coarse(P, 3, (x, y) => n1(x / (S * 0.42) + 70, y / (S * 0.42)) + 0.55 * n2(x / (S * 0.17), y / (S * 0.17) + 30));
+  const patch = coarse(P, 8, (x, y) => n3(x / (S * 3.1) + 9, y / (S * 3.1) + 5));
+  const hurt = new Float32Array(N).fill(1e3);
+  for (const h of hits) {
+    const px = h.rx * 2 + 4, py = h.ry * 2 + 4, rm = Math.min(h.rx, h.ry);
+    for (let y = Math.max(0, h.y - py | 0); y < Math.min(P, h.y + py); y++) for (let x = Math.max(0, h.x - px | 0); x < Math.min(P, h.x + px); x++) {
+      const k = y * P + x, d = (Math.hypot((x - h.x) / h.rx, (y - h.y) / h.ry) - 1) * rm + crumble[k] * rm * 0.5;
+      if (d < hurt[k]) hurt[k] = d;
+    }
+  }
+
+  // 4. red field: positive where the stone carries ink
+  const c = P / 2, H = c - m, rc = S * (0.12 + 0.3 * (o.round ?? 0.4)) + wear * S * 0.3;
+  const red = new Float32Array(N);
+  const cells = L.grid ? gridLines(L) : null, gw = L.w * (L.zhu ? 0.3 : 0.26);
+  for (let k = 0, y = 0; y < P; y++) for (let x = 0; x < P; x++, k++) {
+    const X = WX[k], Y = WY[k], out = roundBox(X, Y, c, H, rc);
+    let v;
+    if (L.zhu) {
+      const fr = Math.min(out, L.fw - roundBox(X, Y, c, H, rc) );
+      v = Math.max(F[k], fr);
+      if (cells) for (const g of cells) v = Math.max(v, gw - boxDist(X, Y, g[0], g[1]));
+    } else {
+      v = Math.min(out, -F[k]);
+      if (cells) for (const g of cells) v = Math.min(v, boxDist(X, Y, g[0], g[1]) - gw);
+    }
+    v += facet[k];
+    // worn edges give way more in patches, and mostly towards the rim
+    const rim = 1 - smooth(0, S * 1.6, out);
+    const bite = crumble[k] - 0.86 + 0.4 * wear + 0.55 * patch[k] + 0.22 * rim * wear;
+    if (bite > 0) v -= bite * w * (0.08 + wear * 0.7);
+    if (hurt[k] < 900) v = Math.min(v, hurt[k]);
+    if (crack) {
+      const t = (x - crack.x) * Math.sin(crack.a) - (y - crack.y) * Math.cos(crack.a) + S * 0.9 * patch[k] + crumble[k] * u * 4;
+      v = Math.min(v, Math.abs(t) - crack.w * (1 + 0.8 * crumble[k]));
+    }
+    red[k] = v;
+  }
+
+  // 5. ink: pressed out to a ridge at the edges, thin where pressure was low,
+  //    broken up by the paper's grain
+  const ink = INKS[o.ink] || INKS.zhusha, ga = R() * Math.PI * 2;
+  const press = coarse(P, 10, (x, y) => 0.55 * n1(x / (P * 0.33) + 3, y / (P * 0.33)) + 0.35 * n2(x / (P * 0.12), y / (P * 0.12) + 8)
+    + 0.5 * ((x / P - 0.5) * Math.cos(ga) + (y / P - 0.5) * Math.sin(ga)));
+  const clot = coarse(P, 2, (x, y) => 0.7 * n3(x / (15 * u) + 20, y / (15 * u)) + 0.5 * n4(x / (6.5 * u), y / (6.5 * u) + 44));
+  const g1 = gradNoise(seed * 3 + 90), g2 = gradNoise(seed * 3 + 91);
+  const aa = Math.max(0.6, 0.7 * u), rs = 2.1 * u, flow = 0.75 * u;
+  for (let k = 0, y = 0; y < P; y++) for (let x = 0; x < P; x++, k++) {
+    const v0 = red[k], q = k * 4;
+    if (v0 < -3 * u) { D[q + 3] = 0; continue; }
+    // paper grain: fine tooth plus stretched fibres
+    const xu = x / u, yu = y / u;
+    const tooth = g1(xu / 2.3, yu / 2.3) * 0.6 + g2(xu / 5.5, yu / 4.6) * 0.5;
+    const fibre = g2(xu / 19 + yu / 70, yu / 3.4 - xu / 60) * 0.5 + g1(xu / 3.6 + yu / 50, yu / 23 + 60) * 0.35;
+    const pr = press[k];
+    const v = v0 + flow * (tooth + 0.6 * pr);
+    let cov = smooth(-aa, aa, v);
+    if (cov <= 0) { D[q + 3] = 0; continue; }
+    const clump = clot[k];
+    const ridge = Math.exp(-((v - rs) * (v - rs)) / (2 * rs * rs)) * clamp(0.65 + 0.9 * clump + 0.5 * pr, 0.1, 1.5);
+    const inner = smooth(rs, rs + w * 0.55, v);
+    let d = 0.83 + 0.2 * ridge - 0.04 * inner + 0.22 * pr + (0.08 + 0.12 * dry) * clump + (0.06 + dry * 0.2) * tooth + (0.03 + dry * 0.16) * fibre - 0.1 * dry;
+    // starved spots: tiny holes where grain, low pressure and dry ink coincide
+    const hole = 0.5 * tooth + 0.5 * fibre - 0.5 * clump - 0.45 * pr + 0.1 * inner - 0.3 * ridge - (1.12 - 0.78 * dry);
+    if (hole > 0) { const t = smooth(0, 0.16, hole); d *= 1 - 0.85 * t; cov *= 1 - 0.8 * t; }
+    d = clamp(d, 0.08, 1.35);
+    const a = d < 0.85 ? ink.thin : ink.full, b = d < 0.85 ? ink.full : ink.deep;
+    const t = d < 0.85 ? smooth(0.2, 0.85, d) : clamp((d - 0.85) / 0.6, 0, 1);
+    D[q] = mix(a[0], b[0], t); D[q + 1] = mix(a[1], b[1], t); D[q + 2] = mix(a[2], b[2], t);
+    D[q + 3] = 255 * cov * clamp(0.62 + 0.46 * d, 0, 1);
   }
   return img;
 }
 
-// Full render into a canvas; makeCanvas(w,h) returns a scratch canvas.
-export function renderSeal(canvas, chars, o, makeCanvas) {
+function gridLines(L) {
+  const lo = L.zhu ? L.margin + L.fw / 2 : L.edge - L.w / 2 - L.gut * 0.42, hi = L.P - lo, out = [];
+  if (!L.zhu) out.push([[lo, lo], [hi, lo]], [[lo, hi], [hi, hi]], [[lo, lo], [lo, hi]], [[hi, lo], [hi, hi]]);
+  L.cols.forEach((ids, ci) => {
+    const c = L.items[ids[0]].cell, x = c.x - L.gut / 2;
+    const xl = ci < L.cols.length - 1 ? x : lo, xr = ci ? c.x + c.w + L.gut / 2 : hi;
+    if (ci < L.cols.length - 1) out.push([[x, lo], [x, hi]]);
+    ids.slice(1).forEach(i => { const y = L.items[i].cell.y - L.gut / 2; out.push([[xl, y], [xr, y]]); });
+  });
+  return out;
+}
+
+// 宣纸: warm ground, cloudy pulp, scattered long fibres.
+export function drawPaper(ctx, W, H, seed = 5) {
+  const img = ctx.createImageData(W, H), D = img.data, u = Math.max(W, H) / 900;
+  const a = gradNoise(seed + 1), b = gradNoise(seed + 2), R = rng(seed);
+  for (let y = 0, q = 0; y < H; y++) for (let x = 0; x < W; x++, q += 4) {
+    const X = x / u, Y = y / u;
+    const v = 2.6 * a(X / 160, Y / 160) + 1.9 * b(X / 34, Y / 34) + 2.2 * a(X / 2.4, Y / 2.4) + 1.6 * b(X / 26 + Y / 90, Y / 2.6);
+    D[q] = 244 + v; D[q + 1] = 238 + v; D[q + 2] = 225 + v * 1.1; D[q + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 170; i++) {
+    const x = R() * W, y = R() * H, l = (20 + R() * 90) * u, t = R() * Math.PI * 2, k = (R() - 0.5) * 1.6;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.quadraticCurveTo(x + Math.cos(t) * l / 2, y + Math.sin(t) * l / 2, x + Math.cos(t + k) * l, y + Math.sin(t + k) * l);
+    ctx.lineWidth = (0.5 + R() * 0.9) * u;
+    ctx.strokeStyle = R() < 0.6 ? `rgba(255,253,246,${0.25 + R() * 0.3})` : `rgba(150,128,92,${0.05 + R() * 0.09})`;
+    ctx.stroke();
+  }
+}
+
+// Full render into a canvas (transparent ground).
+export function renderSeal(canvas, chars, o) {
   const P = o.size;
   canvas.width = P; canvas.height = P;
-  const L = layoutSeal(chars, o);
-  const m = makeCanvas(P, P);
-  const mc = m.getContext('2d');
-  drawMask(mc, L, o);
-  const img = mc.getImageData(0, 0, P, P);
-  weather(img, o);
-  const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, P, P);
+  const ctx = canvas.getContext('2d'), L = layoutSeal(chars, o), img = ctx.createImageData(P, P);
+  printSeal(img, L, o);
   ctx.putImageData(img, 0, 0);
   return L;
 }
