@@ -22,7 +22,7 @@ const mix = (a, b, t) => a + (b - a) * t;
 const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
 // Gradient noise, about -1..1, one feature per unit.
-function gradNoise(seed) {
+export function gradNoise(seed) {
   const R = rng(seed), P = new Uint8Array(512), gx = new Float32Array(256), gy = new Float32Array(256);
   const p = Array.from({ length: 256 }, (_, i) => i);
   for (let i = 255; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [p[i], p[j]] = [p[j], p[i]]; }
@@ -71,20 +71,50 @@ const share = (vals, total, lim) => {
   return v.map(x => total * x / sum);
 };
 
-// chars: [{ch, glyph: {w, h, s}}], glyph null when missing.
-export function layoutSeal(chars, o) {
-  let best = null;
-  COLS[clamp(chars.length, 1, 9)].forEach((spec, i) => {
-    const L = arrange(chars, o, spec), score = L.S * (1 - i * 0.04);
-    if (!best || score > best.score) best = { score, L };
+// Every even way to split n characters into columns (rows when o.order is
+// 'ltr'), for faces that are not square. Three characters in two columns read
+// 右一左二, the surname on its own.
+function splits(n, ltr) {
+  const out = [];
+  for (let k = 1; k <= n; k++) {
+    const base = Math.floor(n / k), extra = n % k;
+    const fullFirst = Array.from({ length: k }, (_, i) => base + (i < extra ? 1 : 0));
+    const alts = !extra ? [fullFirst] : n === 3 ? [ltr ? fullFirst : fullFirst.slice().reverse()] : [fullFirst, fullFirst.slice().reverse()];
+    alts.forEach((spec, i) => out.push({ spec, cost: (extra ? 0.04 : 0) + i * 0.02 }));
+  }
+  return out;
+}
+
+// How far the cells are from the characters' own proportions, 0 when they agree.
+function strain(L, chars) {
+  let t = 0;
+  L.items.forEach((it, i) => {
+    const g = chars[i].glyph;
+    if (g) t += Math.abs(Math.log((it.cell.w / it.cell.h) / ((g.w + 1) / (g.h + 1))));
   });
+  return t / Math.max(1, L.items.length);
+}
+
+// chars: [{ch, glyph: {w, h, s}}], glyph null when missing.
+// o.box {x, y, w, h} lays the characters out in that rectangle instead of a
+// framed square of side o.size; o.order 'ltr' reads in rows, left to right.
+export function layoutSeal(chars, o) {
+  const n = clamp(chars.length, 1, 9);
+  let best = null;
+  const plans = o.box ? splits(n, o.order === 'ltr') : COLS[n].map((spec, i) => ({ spec, cost: i * 0.04 }));
+  for (const { spec, cost } of plans) {
+    const L = arrange(chars, o, spec), score = L.S * (1 - cost - (o.box ? 0.05 * strain(L, chars) : 0));
+    if (!best || score > best.score) best = { score, L };
+  }
   const L = best.L, rand = rng((o.seed || 1) * 31 + 7);
   for (const it of L.items) if (it.polys.length) it.polys = foldChar(it.polys, it.cell, it.fold, o.folds ?? 0, rand);
   return L;
 }
 
 function arrange(chars, o, spec) {
-  const P = o.size, n = clamp(chars.length, 1, 9), zhu = o.style !== 'bai';
+  const n = clamp(chars.length, 1, 9), zhu = o.style !== 'bai', box = o.box, ltr = o.order === 'ltr';
+  // a box has no frame of its own; it counts as the face a frame would surround
+  const P = box ? Math.sqrt(box.w * box.h) / 0.91 : o.size;
   const list = chars.slice(0, n), grid = !!o.grid;
   const need = list.map(c => c.glyph ? { x: Math.max(c.glyph.w, 1.6) + 1.1, y: Math.max(c.glyph.h, 1.6) + 1.1 } : { x: 4, y: 4 });
   let k = 0;
@@ -96,26 +126,32 @@ function arrange(chars, o, spec) {
   const wide = cols.map(() => 1 + 0.2 * ease * (R() * 2 - 1)), tall = list.map(() => 1 + (grid ? 0 : 0.34) * ease * (R() * 2 - 1));
   const slack = list.map(() => [R(), R(), R(), R()].map(v => (grid ? 0.25 : 0.42) * ease * v));
   const build = (S, w) => {
-    const fw = zhu ? w * (o.border ?? 1.1) : 0;
+    const fw = zhu && !box ? w * (o.border ?? 1.1) : 0;
     const gap = S - w;
     // 朱文: frame, one gap, strokes. 白文: a red rim about as wide as a gap and a half.
-    const edge = margin + (zhu ? fw + gap * 1.15 : gap * 1.5 + P * 0.006 + (grid ? S * 0.85 : 0)) + w / 2;
-    const inner = P - 2 * edge, gut = grid ? S * 1.9 : S * 1.12;
-    const cws = share(cols.map((ids, c) => wide[c] * Math.max(...ids.map(i => need[i].x))), inner - gut * (cols.length - 1), 1.7);
+    const edge = box ? (o.pad ?? 1) * (gap * (zhu ? 1.15 : 1.5) + (grid ? S * 0.85 : 0)) + w / 2
+      : margin + (zhu ? fw + gap * 1.15 : gap * 1.5 + P * 0.006 + (grid ? S * 0.85 : 0)) + w / 2;
+    const gut = (grid ? S * 1.9 : S * 1.12) * (box ? mix(1, o.pad ?? 1, 0.5) : 1);
+    const x0 = (box ? box.x : 0) + edge, y0 = (box ? box.y : 0) + edge;
+    const iw = (box ? box.w : P) - 2 * edge, ih = (box ? box.h : P) - 2 * edge;
+    // columns stand side by side from the right; rows ('ltr') run from the top
+    const cws = share(cols.map((ids, c) => wide[c] * Math.max(...ids.map(i => ltr ? need[i].y : need[i].x))), (ltr ? ih : iw) - gut * (cols.length - 1), 1.7);
     const cells = [];
-    let xr = edge + inner;
+    let at = ltr ? y0 : x0 + iw;
     cols.forEach((ids, ci) => {
-      const cw = cws[ci], x = xr - cw;
-      const hs = share(ids.map(i => need[i].y * tall[i]), inner - gut * (ids.length - 1), 1.9);
-      let y = edge;
+      const cw = cws[ci], c0 = ltr ? at : at - cw;
+      const hs = share(ids.map(i => (ltr ? need[i].x : need[i].y) * tall[i]), (ltr ? iw : ih) - gut * (ids.length - 1), 1.9);
+      let a = ltr ? x0 : y0;
       ids.forEach((i, ri) => {
-        const [l, r, t, b] = slack[i].map(v => v * S);
-        cells[i] = { x: x + l, y: y + t, w: cw - l - r, h: hs[ri] - t - b, col: ci, row: ri };
-        y += hs[ri] + gut;
+        const [l, r, t, b] = slack[i].map(v => v * S), x = ltr ? a : c0, y = ltr ? c0 : a;
+        cells[i] = { x: x + l, y: y + t, w: (ltr ? hs[ri] : cw) - l - r, h: (ltr ? cw : hs[ri]) - t - b, col: ci, row: ri };
+        a += hs[ri] + gut;
       });
-      xr = x - gut;
+      at = ltr ? c0 + cw + gut : c0 - gut;
     });
-    return { cells, fw, edge, gut, inner };
+    // where the outermost ink may reach
+    const rim = { x0: x0 - w / 2, x1: x0 + iw + w / 2, y0: y0 - w / 2, y1: y0 + ih + w / 2 };
+    return { cells, fw, edge, gut, rim };
   };
   const spacing = (g, r) => Math.min(g.w > 0.5 ? r.w / g.w : r.w, g.h > 0.5 ? r.h / g.h : r.h);
   let S = P * 0.07, w = S * o.weight, geo;
@@ -146,7 +182,7 @@ function arrange(chars, o, spec) {
     });
     return { ch: c.ch, cell: r, polys, S: Sc, w: wc, fold: Math.max(Sc, own * 0.8) };
   });
-  return { P, zhu, S, w, items, ...geo, margin, grid, cols };
+  return { P: box ? o.size : P, zhu, S, w, items, ...geo, margin, grid, cols, ltr };
 }
 
 // ---- folding free ends into empty space -------------------------------------
@@ -235,7 +271,7 @@ const lutAt = (T, u) => { const v = clamp(u, 0, 1) * LUT, i = Math.min(LUT - 1, 
 // Every run becomes a band around a bent centre line, with its own half-width
 // on each side; corners become arcs. Sides next to open space are cut wider so
 // the gaps stay even. Ends that rest on another line follow that line's bend.
-function pieces(L, o) {
+export function pieces(L, o) {
   const out = [], all = [];
   const R = rng((o.seed || 1) * 97 + 3), hand = o.hand ?? 0.5, swell = o.swell ?? (L.zhu ? 0.35 : 0.8);
   const sgn = () => R() * 2 - 1;
@@ -278,7 +314,6 @@ function pieces(L, o) {
     (it.runs ??= []).push(mine);
   }));
   const offAt = (q, v) => lutAt(q.T, (v - q.a0) / Math.max(q.b0 - q.a0, 1));
-  const lo = L.edge - L.w / 2, hi = L.P - lo;
   // where each run ends once its neighbours have bent
   const rest = (E, q) => {
     let best = null, bd = 1;
@@ -309,6 +344,7 @@ function pieces(L, o) {
   });
   for (const q of all) {
     const w = q.it.w, h = w / 2, gap = L.S - L.w, cap = h * (1 + swell), sides = [];
+    const lo = q.lvl ? L.rim.y0 : L.rim.x0, hi = q.lvl ? L.rim.y1 : L.rim.x1;
     for (const sg of [-1, 1]) {
       let room = cap;
       for (let j = 0; j <= 4; j++) { const y = q.c + q.T[j * LUT / 4]; room = Math.min(room, Math.max(sg > 0 ? hi - y : y - lo, h * 0.94)); }
@@ -338,7 +374,7 @@ function pieces(L, o) {
   }
   for (const it of L.items) for (const mine of it.runs || []) mine.forEach((q, i) => {
     const { e0, e1 } = q;
-    out.push({ t: 0, lvl: q.lvl, c: q.c, a: q.a0 + e0.shift, b: q.b0 + e1.shift, T: q.T, sw: q.sw, s0: q.side[0], s1: q.side[1], e0, e1,
+    out.push({ t: 0, ii: q.ii, lvl: q.lvl, c: q.c, a: q.a0 + e0.shift, b: q.b0 + e1.shift, T: q.T, sw: q.sw, s0: q.side[0], s1: q.side[1], e0, e1,
       tw: e0.open && e1.open ? hand * 0.14 * sgn() * Math.min(1, (q.b0 - q.a0) / (5 * q.it.w)) : 0 });
     const n = i < mine.length - 1 ? mine[i + 1] : q.loop ? mine[0] : null, r = mine.rad[i + 1];
     if (!n || r < 0.5) return;
@@ -349,37 +385,45 @@ function pieces(L, o) {
     const so = p => (p.lvl ? (uy > 0 ? p.side[0] : p.side[1]) : (ux > 0 ? p.side[0] : p.side[1]));
     const si = p => (p.lvl ? (uy > 0 ? p.side[1] : p.side[0]) : (ux > 0 ? p.side[1] : p.side[0]));
     const x = C[0] + offAt(V, C[1]), y = C[1] + offAt(H, C[0]);
-    out.push({ t: 1, cx: x + ux * r, cy: y + uy * r, r, ux, uy, oh: so(H), ov: so(V), ih: si(H), iv: si(V) });
+    out.push({ t: 1, ii: q.ii, cx: x + ux * r, cy: y + uy * r, r, ux, uy, oh: so(H), ov: so(V), ih: si(H), iv: si(V) });
   });
   return out;
 }
 
+// The box a piece's field is worked out in, and how far its centre line strays.
+export function reach(p, L) {
+  let bx0, bx1, by0, by1, bend = 0;
+  const pad = 14 + L.S * 0.6;
+  if (p.t === 0) {
+    for (const v of p.T) bend = Math.max(bend, Math.abs(v));
+    const a = p.a - Math.max(p.e0.ext, 0) - pad, b = p.b + Math.max(p.e1.ext, 0) + pad, c0 = p.c - p.s0 - pad - bend, c1 = p.c + p.s1 + pad + bend;
+    [bx0, bx1, by0, by1] = p.lvl ? [a, b, c0, c1] : [c0, c1, a, b];
+  } else {
+    const m = Math.max(p.oh, p.ov) + pad;
+    bx0 = Math.min(p.cx, p.cx - p.ux * (p.r + m)); bx1 = Math.max(p.cx, p.cx - p.ux * (p.r + m));
+    by0 = Math.min(p.cy, p.cy - p.uy * (p.r + m)); by1 = Math.max(p.cy, p.cy - p.uy * (p.r + m));
+    bx0 -= 10; bx1 += 10; by0 -= 10; by1 += 10;
+  }
+  return { bx0, bx1, by0, by1, bend };
+}
+
 // Signed depth inside the strokes (positive inside), evaluated at warped points.
-function strokeField(L, o, WX, WY) {
-  const P = L.P, F = new Float32Array(P * P).fill(-1e3);
+// `win` {x0, y0, w, h} limits it to one part of the face, `list` to some pieces.
+export function strokeField(L, o, WX, WY, list = pieces(L, o), win = { x0: 0, y0: 0, w: L.P, h: L.P }) {
+  const P = L.P, F = new Float32Array(win.w * win.h).fill(-1e3);
   const kr = L.w * 0.5 * clamp(o.round ?? 0.4, 0, 1) * 0.7;   // softness of the cut ends' corners
   const fil = L.w * 0.16 * (0.4 + (o.round ?? 0.4));          // fillet where strokes meet
-  for (const p of pieces(L, o)) {
-    let bx0, bx1, by0, by1, bend = 0;
-    const pad = 14 + L.S * 0.6;
-    if (p.t === 0) {
-      for (const v of p.T) bend = Math.max(bend, Math.abs(v));
-      const a = p.a - Math.max(p.e0.ext, 0) - pad, b = p.b + Math.max(p.e1.ext, 0) + pad, c0 = p.c - p.s0 - pad - bend, c1 = p.c + p.s1 + pad + bend;
-      [bx0, bx1, by0, by1] = p.lvl ? [a, b, c0, c1] : [c0, c1, a, b];
-    } else {
-      const m = Math.max(p.oh, p.ov) + pad;
-      bx0 = Math.min(p.cx, p.cx - p.ux * (p.r + m)); bx1 = Math.max(p.cx, p.cx - p.ux * (p.r + m));
-      by0 = Math.min(p.cy, p.cy - p.uy * (p.r + m)); by1 = Math.max(p.cy, p.cy - p.uy * (p.r + m));
-      bx0 -= 10; bx1 += 10; by0 -= 10; by1 += 10;
-    }
-    bx0 = Math.max(0, Math.floor(bx0)); by0 = Math.max(0, Math.floor(by0));
-    bx1 = Math.min(P - 1, Math.ceil(bx1)); by1 = Math.min(P - 1, Math.ceil(by1));
+  for (const p of list) {
+    const { bend, ...bb } = reach(p, L);
+    let { bx0, bx1, by0, by1 } = bb;
+    bx0 = Math.max(win.x0, Math.floor(bx0)); by0 = Math.max(win.y0, Math.floor(by0));
+    bx1 = Math.min(win.x0 + win.w - 1, Math.ceil(bx1)); by1 = Math.min(win.y0 + win.h - 1, Math.ceil(by1));
     const mid = (p.s0 + p.s1) / 2, cc = p.c + (p.s1 - p.s0) / 2;
     const la = p.t === 0 ? p.a - p.e0.ext : 0, lb = p.t === 0 ? p.b + p.e1.ext : 0;
     const half = (lb - la) / 2, lm = (la + lb) / 2, per = p.t === 0 ? LUT / Math.max(p.b - p.a, 1) : 0;
     if (p.t === 0 && half <= 0) continue;
     for (let y = by0; y <= by1; y++) for (let x = bx0; x <= bx1; x++) {
-      const k = y * P + x, u = WX[k], v = WY[k];
+      const kp = y * P + x, k = (y - win.y0) * win.w + x - win.x0, u = WX[kp], v = WY[kp];
       let d;
       if (p.t === 0) {
         const s = p.lvl ? u : v, q = (s - p.a) * per, i = q < 0 ? 0 : q >= LUT ? LUT - 1 : q | 0, f = clamp(q - i, 0, 1);
@@ -449,21 +493,28 @@ export const INKS = {
   mo: { name: '墨拓', thin: [92, 88, 84], full: [38, 36, 35], deep: [14, 13, 13] },
 };
 
+// The carving hand: the whole face leans and wanders a little (WX, WY say where
+// each point really came from), and the knife leaves long facets and a fine burr.
+export function handField(L, o) {
+  const P = L.P, S = L.S, seed = o.seed || 1, hand = o.hand ?? 0.5;
+  const n1 = gradNoise(seed * 7 + 1), n2 = gradNoise(seed * 7 + 2), n3 = gradNoise(seed * 7 + 3), n4 = gradNoise(seed * 7 + 4);
+  const amp = hand * S * 0.16;
+  const wob = (n, x, y) => amp * (n(x / (S * 5.2), y / (S * 5.2)) + 0.42 * n(x / (S * 1.9) + 40, y / (S * 1.9)));
+  const WX = coarse(P, 8, (x, y) => x + wob(n1, x, y)), WY = coarse(P, 8, (x, y) => y + wob(n2, x, y));
+  const kn = L.w * hand;
+  const facet = coarse(P, 4, (x, y) => kn * (0.075 * n3(x / (S * 0.85), y / (S * 0.85)) + 0.045 * n4(x / (S * 0.36), y / (S * 0.36))));
+  return { WX, WY, facet };
+}
+
 // Fills an ImageData with the finished impression on a transparent ground.
 export function printSeal(img, L, o) {
   const P = L.P, D = img.data, seed = o.seed || 1, hand = o.hand ?? 0.5, wear = o.wear ?? 0.35, dry = o.dry ?? 0.4;
   const u = P / 900, S = L.S, w = L.w, N = P * P;
   const n1 = gradNoise(seed * 7 + 1), n2 = gradNoise(seed * 7 + 2), n3 = gradNoise(seed * 7 + 3), n4 = gradNoise(seed * 7 + 4);
 
-  // 1. the hand: the whole face leans and wanders a little
-  const amp = hand * S * 0.16;
-  const wob = (n, x, y) => amp * (n(x / (S * 5.2), y / (S * 5.2)) + 0.42 * n(x / (S * 1.9) + 40, y / (S * 1.9)));
-  const WX = coarse(P, 8, (x, y) => x + wob(n1, x, y)), WY = coarse(P, 8, (x, y) => y + wob(n2, x, y));
+  // 1, 2. the strokes, with the wandering hand and the knife's edge
+  const { WX, WY, facet } = handField(L, o);
   const F = strokeField(L, o, WX, WY);
-
-  // 2. knife edge: longer facets plus a fine burr
-  const kn = w * hand;
-  const facet = coarse(P, 4, (x, y) => kn * (0.075 * n3(x / (S * 0.85), y / (S * 0.85)) + 0.045 * n4(x / (S * 0.36), y / (S * 0.36))));
 
   // 3. damage: broken corners and rim, chips, a hairline crack
   const R = rng(seed * 53 + 11), m = L.margin, lo = m, hi = P - m;

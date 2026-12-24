@@ -1,10 +1,21 @@
 {
   "name": "miuzhuan",
   "private": true,
+  "version": "0.1.0",
   "type": "module",
   "description": "用程序生成缪篆风格的印章（朱文/白文），纯前端静态网页",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./miuzhuan.js"
+    },
+    "./data/seal/*": "./data/seal/*",
+    "./package.json": "./package.json"
+  },
   "scripts": {
     "serve": "python3 -m http.server 8000",
+    "test": "node --test \"tests/*.test.mjs\"",
     "render": "node tools/render.mjs",
     "data": "npm pack hanzi-writer-data@2.0.1 && tar xzf hanzi-writer-data-2.0.1.tgz && python3 -I scripts/build-data.py package data && cp package/ARPHICPL.TXT data/ARPHICPL.txt && rm -rf package hanzi-writer-data-2.0.1.tgz",
     "data:seal": "sh scripts/sealdata/make.sh"
