@@ -16,7 +16,8 @@ function unpack(v) {
 }
 
 // getJSON(path) -> Promise. Returns ch -> Promise<{ch, glyph, from}>, where
-// from is 'seal', 'made' (put together from components), 'kai' or null.
+// from is 'seal', 'made' (put together from components), 'kai' or null; `as`
+// names the loan character used instead, if any (其 is written 箕).
 export function glyphLoader(getJSON, root = 'data') {
   const cache = new Map();
   const load = (path) => {
@@ -25,8 +26,12 @@ export function glyphLoader(getJSON, root = 'data') {
   };
   return async (ch) => {
     let v = (await load(file(root + '/seal', ch)))[ch];
-    if (typeof v === 'string') v = (await load(file(root + '/seal', v)))[v];
-    if (v) return { ch, ...unpack(v) };
+    let as = null;
+    if (typeof v === 'string') {
+      if (v[0] === '=') { v = v.slice(1); as = v; }
+      v = (await load(file(root + '/seal', v)))[v];
+    }
+    if (v) return { ch, ...unpack(v), as };
     const k = (await load(file(root, ch)))[ch];
     if (!k) return { ch, glyph: null, from: null };
     const strokes = k.map(st => { const p = []; for (let i = 0; i < st.length; i += 2) p.push([st[i], st[i + 1]]); return p; });

@@ -4,6 +4,7 @@ usage: python3 build.py GLYPHS.json OPENCC_DATA_DIR MMAH_DICTIONARY.txt KAISHU_D
 
 Each file maps a character to one of
   "長"                         another character's glyph
+  "=箕"                        the same, but a customary loan worth telling the user
   [w, h, [x, y, ...], ...]    a glyph; tenths of a slot, one list per stroke
   [w, h, ..., "人+爾"]         the same, put together from components
 """
@@ -54,7 +55,7 @@ def main():
             res[c] = pack(font[c])
             stat['own'] += 1
         elif sub and len(sub) == 1 and sub in font:
-            res[c] = sub
+            res[c] = sub if sub in trad.get(c, []) or sub == c else '=' + sub
             stat['alias'] += 1
         elif not sub and any(t in font for t in trad.get(c, [])):
             res[c] = next(t for t in trad[c] if t in font)
@@ -73,6 +74,8 @@ def main():
                 stat['none'] += 1
     # aliases must end at a glyph
     for c, v in list(res.items()):
+        if isinstance(v, str) and v[0] == '=':
+            continue
         n = 0
         while isinstance(v, str) and isinstance(res.get(v), str) and n < 5:
             v, n = res[v], n + 1

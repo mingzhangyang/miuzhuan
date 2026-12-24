@@ -145,7 +145,9 @@ import { glyphLoader } from './glyphs.js';
   const note = (list) => {
     const pick = (f) => list.filter(f).map(c => `「${c.ch}」`).filter((c, i, a) => a.indexOf(c) === i).join('');
     const made = pick(c => c.from === 'made'), kai = pick(c => c.from === 'kai'), miss = pick(c => !c.glyph);
+    const loan = [...new Set(list.filter(c => c.as).map(c => `「${c.ch}」作「${c.as}」`))].join('，');
     return [
+      loan && `按篆刻惯例，${loan}。`,
       made && `${made}《说文》字形里没有，用偏旁拼成。`,
       kai && `${kai}没有找到篆形，用楷书笔画改写。`,
       miss && `${miss}没有数据，留空了。`,
