@@ -1,24 +1,30 @@
-// Renders a seal to a PNG in Node, for checking changes without a browser.
-// Usage: npm install, then: node tools/render.mjs 长乐未央 zhu out.png
+// Renders seals to a PNG in Node, for checking changes without a browser.
+// Usage: npm install, then
+//   node tools/render.mjs 长乐未央 zhu out.png
+//   node tools/render.mjs 长乐未央 bai out.png '{"wear":0.6,"paper":true,"size":1600}'
 import { createCanvas } from '@napi-rs/canvas';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { renderSeal } from '../seal.js';
+import { renderSeal, drawPaper } from '../seal.js';
+import { glyphLoader } from '../glyphs.js';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const cache = {};
-const strokesOf = (ch) => {
-  const k = ch.codePointAt(0) % 64;
-  cache[k] ??= JSON.parse(fs.readFileSync(path.join(root, 'data', `d${String(k).padStart(2, '0')}.json`), 'utf8'));
-  const s = cache[k][ch];
-  return s ? s.map(st => { const p = []; for (let i = 0; i < st.length; i += 2) p.push([st[i], st[i + 1]]); return p; }) : null;
-};
+const glyphOf = glyphLoader(async (p) => JSON.parse(fs.readFileSync(path.join(root, p), 'utf8')));
 
-const [text = '长乐未央', style = 'zhu', out = 'seal.png'] = process.argv.slice(2);
-const chars = [...text].filter(c => /\p{Script=Han}/u.test(c)).slice(0, 9).map(ch => ({ ch, strokes: strokesOf(ch) }));
-const opts = { size: 1200, style, seed: 7, fill: 0.9, weight: 0.7, folds: 0.6, wear: 0.35, round: 0.7, hand: 0.6, grid: false };
-const canvas = createCanvas(10, 10);
-renderSeal(canvas, chars, opts, (w, h) => createCanvas(w, h));
+const [text = '长乐未央', style = 'zhu', out = 'seal.png', extra = '{}'] = process.argv.slice(2);
+const chars = await Promise.all([...text].filter(c => /\p{Script=Han}/u.test(c)).slice(0, 9).map(glyphOf));
+const o = { size: 1200, style, seed: 7, weight: 0.62, folds: 0.3, round: 0.4, flow: 0.7, hand: 0.5, wear: 0.35, dry: 0.4, grid: false, paper: false, ...JSON.parse(extra) };
+let canvas = createCanvas(10, 10);
+renderSeal(canvas, chars, o);
+if (o.paper) {
+  const seal = canvas, pad = Math.round(o.size / 8);
+  canvas = createCanvas(o.size + 2 * pad, o.size + 2 * pad);
+  const x = canvas.getContext('2d');
+  drawPaper(x, canvas.width, canvas.height);
+  x.globalCompositeOperation = 'multiply';
+  x.drawImage(seal, pad, pad);
+}
 fs.writeFileSync(out, canvas.toBuffer('image/png'));
-console.log(`wrote ${out}`, chars.filter(c => !c.strokes).map(c => c.ch).join('') ? '(missing: ' + chars.filter(c => !c.strokes).map(c => c.ch).join('') + ')' : '');
+const list = (f) => chars.filter(c => c.from === f).map(c => c.ch).join('');
+console.log(`wrote ${out}`, `拼合: ${list('made') || '无'}`, `楷书: ${list('kai') || '无'}`, `缺: ${list(null) || '无'}`);
