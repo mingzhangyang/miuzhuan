@@ -57,7 +57,7 @@ export interface CarveOptions {
   weight?: number;
   /** 0..1, how much loose ends fold into empty space (盘曲). Default 0.3. */
   folds?: number;
-  /** 0..1, round turns instead of square ones. At 0 only the inside is square. Default 0.4. */
+  /** 0..1, round turns instead of square ones, and wider arcs in inner corners. Default 0.4. */
   round?: number;
   /** 0..1, how much of the bends and slants of small seal script remain. Default 0.7. */
   flow?: number;

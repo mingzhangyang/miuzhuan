@@ -295,7 +295,7 @@ export function pieces(L, o) {
       let T = new Float32Array(LUT + 1);
       const m = src.length - 1;
       for (let j = 0; j <= LUT; j++) {
-        const u = clamp(j / LUT, r0, 1 - r1), v = u * m, c = Math.min(m - 1, v | 0), f = v - c;
+        const u = clamp(j / LUT, r0 && r0 + 2 / LUT, 1 - (r1 && r1 + 2 / LUT)), v = u * m, c = Math.min(m - 1, v | 0), f = v - c;
         const p1 = src[c], p2 = src[c + 1], p0 = c ? src[c - 1] : 2 * p1 - p2, p3 = c + 2 <= m ? src[c + 2] : 2 * p2 - p1;
         T[j] = p1 + 0.5 * f * (p2 - p0 + f * (2 * p0 - 5 * p1 + 4 * p2 - p3 + f * (3 * (p1 - p2) + p3 - p0)))
           + lean * (2 * u - 1) + bow * (4 * u * (1 - u) - 0.67) + wave * Math.sin(6.283 * (u * 1.4 + ph));
@@ -303,7 +303,8 @@ export function pieces(L, o) {
       for (let t = 0; t < 2; t++) T = T.map((v, j) => (j && j < LUT ? (T[j - 1] + 2 * v + T[j + 1]) / 4 : v));
       const sw = new Float32Array(LUT + 1), p1 = R() * 6.28, p2 = R() * 6.28, waist = -0.05 + 0.1 * sgn();
       for (let j = 0; j <= LUT; j++) {
-        const u = j / LUT, fade = Math.min(1, (rev ? inB : inA) ? u * 5 : 1, (rev ? inA : inB) ? (1 - u) * 5 : 1);
+        // a run meets the arc of a turn at the arc's own width, or the joint shows
+        const u = j / LUT, fade = clamp(Math.min((rev ? inB : inA) ? (u - r0 - 1 / LUT) * 5 : 1, (rev ? inA : inB) ? (1 - r1 - 1 / LUT - u) * 5 : 1), 0, 1);
         sw[j] = 1 + hand * fade * (0.09 * Math.sin(u * 5.1 * Math.min(2, l / (4 * it.S) + 0.5) + p1) + 0.05 * Math.sin(u * 13 + p2) + waist * 4 * u * (1 - u));
       }
       return { ...q, k, ii, it, lvl, rev, T, sw, n, loop, a0: a, b0: b, c: lvl ? lo[1] : lo[0], ax,
@@ -392,7 +393,7 @@ export function pieces(L, o) {
     const so = p => (p.lvl ? (uy > 0 ? p.side[0] : p.side[1]) : (ux > 0 ? p.side[0] : p.side[1]));
     const si = p => (p.lvl ? (uy > 0 ? p.side[1] : p.side[0]) : (ux > 0 ? p.side[1] : p.side[0]));
     const x = C[0] + offAt(V, C[1]), y = C[1] + offAt(H, C[0]);
-    // even at r = 0 the outside turns as round as a free end; only the inside is square
+    // even at r = 0 the outside turns as round as a free end
     out.push({ t: 1, ii: q.ii, cx: x + ux * r, cy: y + uy * r, r, ux, uy, oh: so(H), ov: so(V), ih: si(H), iv: si(V) });
   });
   return out;
@@ -419,7 +420,6 @@ export function reach(p, L) {
 // `win` {x0, y0, w, h} limits it to one part of the face, `list` to some pieces.
 export function strokeField(L, o, WX, WY, list = pieces(L, o), win = { x0: 0, y0: 0, w: L.P, h: L.P }) {
   const P = L.P, F = new Float32Array(win.w * win.h).fill(-1e3);
-  const fil = L.w * 0.16 * (0.4 + (o.round ?? 0.4));          // fillet where strokes meet
   for (const p of list) {
     const { bend, ...bb } = reach(p, L);
     let { bx0, bx1, by0, by1 } = bb;
@@ -463,15 +463,63 @@ export function strokeField(L, o, WX, WY, list = pieces(L, o), win = { x0: 0, y0
         const m = th * th, ho = p.oh + (p.ov - p.oh) * m, hi = p.ih + (p.iv - p.ih) * m;
         d = Math.min(p.r + ho - rr, rr - (p.r - hi));
       }
-      const f = F[k];
-      if (f <= -900) F[k] = d;
-      else {                                                     // smooth union
-        const h = Math.max(fil - Math.abs(f - d), 0) / fil;
-        F[k] = Math.max(f, d) + h * h * fil * 0.25;
-      }
+      if (d > F[k]) F[k] = d;
     }
   }
+  easeCorners(F, win.w, win.h, Math.min(L.w * mix(0.16, 0.44, clamp(o.round ?? 0.4, 0, 1)), (L.S - L.w) * 0.6));
   return F;
+}
+
+// How far each sample lies outside the discs of radius R[k] around the samples
+// (none where R is negative), up to `far` steps out; a large number beyond.
+function outside(R, w, h, far) {
+  const f = new Float32Array(w * h).fill(1e3);
+  for (let y = 0, k = 0; y < h; y++) for (let x = 0; x < w; x++, k++) {
+    const v = R[k];
+    if (v < 0) continue;
+    const m = Math.ceil(v + far), x0 = Math.max(0, x - m), x1 = Math.min(w - 1, x + m), y1 = Math.min(h - 1, y + m);
+    for (let j = Math.max(0, y - m); j <= y1; j++) for (let i = x0, c = j * w + x0; i <= x1; i++, c++) {
+      const d = Math.sqrt((i - x) * (i - x) + (j - y) * (j - y)) - v;
+      if (d < f[c]) f[c] = d;
+    }
+  }
+  return f;
+}
+
+// Rounds every inner corner, where strokes turn, meet or cross, as if the
+// ground had been cut with a round tool of radius r: only what its disc can
+// reach stays open. Straight edges and outer corners keep still, and between
+// lines that are closer together a smaller disc goes through. The disc is moved
+// over every `n`th sample, which is plenty for an arc of four steps or more.
+function easeCorners(F, w, h, r) {
+  if (r < 1.5) return;
+  const n = Math.max(1, Math.floor(r / 4)), gw = Math.ceil((w - 1) / n) + 1, gh = Math.ceil((h - 1) / n) + 1, N = gw * gh, q = r / n;
+  const R = new Float32Array(N), ink = new Uint8Array(N);
+  for (let y = 0, k = 0; y < gh; y++) for (let x = 0; x < gw; x++, k++) {
+    const v = F[Math.min(y * n, h - 1) * w + Math.min(x * n, w - 1)] / n;
+    ink[k] = v >= 0 ? 1 : 0; R[k] = v < 1.1 ? v : -1;           // just inside the edge
+  }
+  // the distance to the ink, then the discs that fit beside it
+  const D = outside(R, gw, gh, q + 2);
+  for (let k = 0; k < N; k++) R[k] = !ink[k] && D[k] >= q && D[k] < q + 1.1 ? D[k] : -1;
+  for (let y = 1; y < gh - 1; y++) for (let x = 1; x < gw - 1; x++) {
+    const k = y * gw + x;
+    if (ink[k] || D[k] < 0.5 || D[k] >= q) continue;
+    // midway between two facing edges the distance has a crest without a slope;
+    // along the diagonal of a corner it still falls
+    if (Math.hypot(D[k + 1] - D[k - 1], D[k + gw] - D[k - gw]) > 1.1) continue;
+    for (let j = -gw; j <= gw; j += gw) for (let i = -1; i <= 1; i++) if (!ink[k + j + i]) R[k + j + i] = D[k + j + i];
+  }
+  const cut = outside(R, gw, gh, 0.32 * q + 3);
+  const at = (A, c, u, v) => n * mix(mix(A[c], A[c + 1], u), mix(A[c + gw], A[c + gw + 1], u), v);
+  for (let y = 0, k = 0; y < h; y++) for (let x = 0; x < w; x++, k++) {
+    if (F[k] >= 1) continue;
+    const i = Math.min((x / n) | 0, gw - 2), j = Math.min((y / n) | 0, gh - 2), c = j * gw + i;
+    if (cut[c] === 1e3 && D[c] === 1e3) continue;                // open ground
+    // an arc in a square corner is never deeper than 0.3 r
+    const u = x / n - i, v = y / n - j, d = Math.min(at(cut, c, u, v), 0.32 * r - at(D, c, u, v));
+    if (d > F[k]) F[k] = d;
+  }
 }
 
 function roundBox(x, y, c, h, r) {
