@@ -56,7 +56,7 @@ test('fetches files below baseUrl', async () => {
 
 for (const [name, o] of Object.entries({
   square: {}, 'tall box': { box: { x: 130, y: 50, w: 240, h: 400 } }, 'wide box': { box: { x: 50, y: 130, w: 400, h: 240 } },
-  白文: { style: 'bai' }, 'left to right': { order: 'ltr' }, grid: { grid: true, style: 'bai' }, 'square turns': { round: 0 },
+  白文: { style: 'bai' }, 'left to right': { order: 'ltr' }, grid: { grid: true, style: 'bai' }, 'round 0': { round: 0 },
 })) test(`ink stays inside the box: ${name}`, async () => {
   for (const text of ['一', '李白', '王小明', '長樂未央', '漢委奴國王', '千秋萬歲長毋相忘', '日利千金萬世昌樂富']) {
     const r = await carve(text, o), b = o.box ?? box;
@@ -102,12 +102,13 @@ test('free ends close in half an oval, not square', async () => {
   }
 });
 
-test('square turns keep their outer corners', async () => {
+test('turns are round outside and whole, even at round 0', async () => {
   for (const style of ['zhu', 'bai']) {
     const r = await carve('日', { style, round: 0, hand: 0, flow: 0 }), g = r.glyphs[0], ink = loopsOf(g.d).flat();
     for (const x of [-g.w / 2, g.w / 2]) for (const y of [-g.h / 2, g.h / 2]) {
-      const d = Math.min(...ink.map(p => Math.hypot(p[0] - x, p[1] - y)));
-      assert.ok(d < 0.1 * r.stroke, `${style}: ${(d / r.stroke).toFixed(2)} strokes short of the corner`);
+      // from where the outer sides would meet: 0 for a sharp corner, over half a stroke for a notch
+      const d = Math.min(...ink.map(p => Math.hypot(p[0] - x, p[1] - y))) / r.stroke;
+      assert.ok(d > 0.15 && d < 0.4, `${style}: ${d.toFixed(2)}`);
     }
   }
 });

@@ -331,7 +331,7 @@ export function pieces(L, o) {
       const nb = first ? (i ? mine[i - 1] : q.loop ? mine[last] : null) : (i < last ? mine[i + 1] : q.loop ? mine[0] : null);
       if (nb) {
         const r = mine.rad[first ? i : i + 1], O = first ? (i ? mine[i - 1].a : mine[last].a) : (i < last ? mine[i + 1].b : mine[0].b), j = q.lvl ? 1 : 0;
-        return { shift: offAt(nb, E[nb.ax]), ext: -r, cut: 0, open: false, joint: r >= 0.5, r, in: Math.sign(O[j] - E[j]) };
+        return { shift: offAt(nb, E[nb.ax]), ext: -r, cut: 0, open: false, joint: true, r, in: Math.sign(O[j] - E[j]) };
       }
       const t = rest(E, q);
       if (t) return { shift: t.lvl === q.lvl ? 0 : offAt(t, E[t.ax]), ext: 0, cut: 0, open: false };
@@ -391,17 +391,8 @@ export function pieces(L, o) {
     // width outside / inside the bend, blended between the two runs
     const so = p => (p.lvl ? (uy > 0 ? p.side[0] : p.side[1]) : (ux > 0 ? p.side[0] : p.side[1]));
     const si = p => (p.lvl ? (uy > 0 ? p.side[1] : p.side[0]) : (ux > 0 ? p.side[1] : p.side[0]));
-    if (r < 0.5) {
-      // a square turn: both runs go on to the far side of the other one, and
-      // end along its lean, so the outer corner is filled
-      const at = p => (p === q) !== p.rev, lean = p => (at(p) ? p.T[LUT] - p.T[LUT - 1] : p.T[1] - p.T[0]) * LUT / Math.max(p.b0 + p.e1.shift - p.a0 - p.e0.shift, 1);
-      for (const [p, o] of [[q, n], [n, q]]) {
-        const E = at(p) ? p.e1 : p.e0, k = lean(p);
-        E.ext = so(o); E.cut = (at(p) ? -1 : 1) * (k + lean(o)) / Math.sqrt(1 + k * k);
-      }
-      return;
-    }
     const x = C[0] + offAt(V, C[1]), y = C[1] + offAt(H, C[0]);
+    // even at r = 0 the outside turns as round as a free end; only the inside is square
     out.push({ t: 1, ii: q.ii, cx: x + ux * r, cy: y + uy * r, r, ux, uy, oh: so(H), ov: so(V), ih: si(H), iv: si(V) });
   });
   return out;
@@ -457,10 +448,7 @@ export function strokeField(L, o, WX, WY, list = pieces(L, o), win = { x0: 0, y0
           continue;
         }
         // how far past the end, and how far inside the band's sides
-        const side = (hw - Math.abs(t)) * cs;
-        let ex = (Math.abs(at) + (at < 0 ? -slope : slope) * t) * cs + E.cut * t - half * cs;
-        // at a square turn only the outer half has a corner to fill
-        if (E.in) ex += Math.max(0, (t + (p.s1 - p.s0) / 2) * E.in);
+        const ex = (Math.abs(at) + (at < 0 ? -slope : slope) * t) * cs + E.cut * t - half * cs, side = (hw - Math.abs(t)) * cs;
         d = Math.min(-ex, side);
         if (E.open) {
           const ra = Math.min(E.cap * hw, half * cs), rb = hw * cs, ea = (ex + ra) / ra, eb = Math.abs(t) * cs / rb;
