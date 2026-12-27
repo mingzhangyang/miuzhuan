@@ -331,7 +331,7 @@ export function pieces(L, o) {
       const nb = first ? (i ? mine[i - 1] : q.loop ? mine[last] : null) : (i < last ? mine[i + 1] : q.loop ? mine[0] : null);
       if (nb) {
         const r = mine.rad[first ? i : i + 1], O = first ? (i ? mine[i - 1].a : mine[last].a) : (i < last ? mine[i + 1].b : mine[0].b), j = q.lvl ? 1 : 0;
-        return { shift: offAt(nb, E[nb.ax]), ext: -r, cut: 0, open: false, joint: r >= 0.5, r, in: Math.sign(O[j] - E[j]) };
+        return { shift: offAt(nb, E[nb.ax]), ext: -r, cut: 0, open: false, joint: true, r, in: Math.sign(O[j] - E[j]) };
       }
       const t = rest(E, q);
       if (t) return { shift: t.lvl === q.lvl ? 0 : offAt(t, E[t.ax]), ext: 0, cut: 0, open: false };
@@ -384,7 +384,7 @@ export function pieces(L, o) {
     out.push({ t: 0, ii: q.ii, lvl: q.lvl, c: q.c, a: q.a0 + e0.shift, b: q.b0 + e1.shift, T: q.T, sw: q.sw, s0: q.side[0], s1: q.side[1], e0, e1,
       tw: e0.open && e1.open ? hand * 0.14 * sgn() * Math.min(1, (q.b0 - q.a0) / (5 * q.it.w)) : 0 });
     const n = i < mine.length - 1 ? mine[i + 1] : q.loop ? mine[0] : null, r = mine.rad[i + 1];
-    if (!n || r < 0.5) return;
+    if (!n) return;
     const C = q.b, A = q.a, B = n.b;
     const [H, V] = q.lvl ? [q, n] : [n, q];
     const ux = Math.sign(A[0] - C[0]) || Math.sign(B[0] - C[0]), uy = Math.sign(A[1] - C[1]) || Math.sign(B[1] - C[1]);
@@ -392,6 +392,7 @@ export function pieces(L, o) {
     const so = p => (p.lvl ? (uy > 0 ? p.side[0] : p.side[1]) : (ux > 0 ? p.side[0] : p.side[1]));
     const si = p => (p.lvl ? (uy > 0 ? p.side[1] : p.side[0]) : (ux > 0 ? p.side[1] : p.side[0]));
     const x = C[0] + offAt(V, C[1]), y = C[1] + offAt(H, C[0]);
+    // even at r = 0 the outside turns as round as a free end; only the inside is square
     out.push({ t: 1, ii: q.ii, cx: x + ux * r, cy: y + uy * r, r, ux, uy, oh: so(H), ov: so(V), ih: si(H), iv: si(V) });
   });
   return out;
