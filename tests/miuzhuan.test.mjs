@@ -85,6 +85,23 @@ test('line widths stay together all over the face', async () => {
   }
 });
 
+test('free ends close in half an oval, not square', async () => {
+  for (const style of ['zhu', 'bai']) {
+    const g = (await carve('一', { style, hand: 0, flow: 0, folds: 0 })).glyphs[0], loops = loopsOf(g.d), half = g.h / 2;
+    assert.equal(loops.length, 1);
+    // height of the ink `d` half-heights in from either tip
+    const tall = (d, side) => {
+      const at = side * (g.w / 2 - d * half), ys = [], l = loops[0];
+      l.forEach((p, i) => { const q = l[(i + 1) % l.length]; if ((p[0] <= at) !== (q[0] <= at)) ys.push(p[1] + (at - p[0]) / (q[0] - p[0]) * (q[1] - p[1])); });
+      return (Math.max(...ys) - Math.min(...ys)) / g.h;
+    };
+    for (const side of [-1, 1]) {
+      const v = [0.1, 0.3, 0.6, 1, 1.5].map(d => tall(d, side));
+      assert.ok(v[0] < 0.5 && v[1] < 0.75 && v[2] < 0.93 && v[4] > 0.97, `${style}: ${v.map(n => n.toFixed(2))}`);
+    }
+  }
+});
+
 test('columns read from the right, rows from the left', async () => {
   const side = (r) => r.glyphs.map(g => (g.cx > 250 ? 'r' : 'l') + (g.cy > 250 ? 'b' : 't')).join(' ');
   assert.equal(side(await carve('長樂未央')), 'rt rb lt lb');

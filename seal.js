@@ -335,11 +335,18 @@ export function pieces(L, o) {
       }
       const t = rest(E, q);
       if (t) return { shift: t.lvl === q.lvl ? 0 : offAt(t, E[t.ax]), ext: 0, cut: 0, open: false };
-      return { shift: hand * 0.1 * it.S * sgn(), ext: h * mix(0.8, 1.05, R()), cut: hand * 0.36 * sgn(), open: true };
+      // a free end closes in half an oval, `cap` half-widths long; it reaches a
+      // little past a square cut, which would fill its corners as well
+      const shift = hand * 0.1 * it.S * sgn(), v = R();
+      return { shift, ext: h * mix(0.92, 1.17, v), cap: mix(1.15, 1.4, v), cut: hand * 0.24 * sgn(), open: true };
     };
     let e0 = end(q.a, true), e1 = end(q.b, false);
     if (q.rev) [e0, e1] = [e1, e0];
     if (e0.open && e1.open) e1.cut = 0.4 * e1.cut - 0.6 * e0.cut;   // one lean of the knife, not a wedge
+    // no flare on the way into a free end, or it looks like a knob
+    const near = Math.ceil(LUT * Math.min(0.5, 2 * it.w / Math.max(q.b0 - q.a0, 1)));
+    if (e0.open) for (let j = near - 1; j >= 0; j--) q.sw[j] = Math.min(q.sw[j], q.sw[j + 1]);
+    if (e1.open) for (let j = LUT - near + 1; j <= LUT; j++) q.sw[j] = Math.min(q.sw[j], q.sw[j - 1]);
     q.e0 = e0; q.e1 = e1;
   });
   for (const q of all) {
@@ -411,7 +418,6 @@ export function reach(p, L) {
 // `win` {x0, y0, w, h} limits it to one part of the face, `list` to some pieces.
 export function strokeField(L, o, WX, WY, list = pieces(L, o), win = { x0: 0, y0: 0, w: L.P, h: L.P }) {
   const P = L.P, F = new Float32Array(win.w * win.h).fill(-1e3);
-  const kr = L.w * 0.5 * clamp(o.round ?? 0.4, 0, 1) * 0.7;   // softness of the cut ends' corners
   const fil = L.w * 0.16 * (0.4 + (o.round ?? 0.4));          // fillet where strokes meet
   for (const p of list) {
     const { bend, ...bb } = reach(p, L);
@@ -440,9 +446,14 @@ export function strokeField(L, o, WX, WY, list = pieces(L, o), win = { x0: 0, y0
           if (j > F[k]) F[k] = j;
           continue;
         }
-        const kk = E.open ? Math.min(kr, hw * 0.9) : 0;
-        const ex = (Math.abs(at) + (at < 0 ? -slope : slope) * t) * cs + E.cut * t - half * cs + kk, ey = (Math.abs(t) - hw) * cs + kk;
-        d = kk - (ex > 0 && ey > 0 ? Math.sqrt(ex * ex + ey * ey) : Math.max(ex, ey));
+        // how far past the end, and how far inside the band's sides
+        const ex = (Math.abs(at) + (at < 0 ? -slope : slope) * t) * cs + E.cut * t - half * cs, side = (hw - Math.abs(t)) * cs;
+        d = Math.min(-ex, side);
+        if (E.open) {
+          const ra = Math.min(E.cap * hw, half * cs), rb = hw * cs, ea = (ex + ra) / ra, eb = Math.abs(t) * cs / rb;
+          if (ea > 0) { const e = Math.sqrt(ea * ea + eb * eb); d = (1 - e) * e / Math.sqrt(ea * ea / (ra * ra) + eb * eb / (rb * rb)); }
+          else d = side;
+        }
       } else {
         let du = (p.cx - u) * p.ux, dv = (p.cy - v) * p.uy;     // both positive in the arc's quadrant
         if (du < -2.5 || dv < -2.5) continue;
