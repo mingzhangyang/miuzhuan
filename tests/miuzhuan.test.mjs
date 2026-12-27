@@ -113,6 +113,20 @@ test('turns are round outside and whole, even at round 0', async () => {
   }
 });
 
+test('inner corners are rounded, straight edges stay put', async () => {
+  for (const style of ['zhu', 'bai']) {
+    const r = await carve('日', { style, hand: 0, flow: 0 }), loops = loopsOf(r.glyphs[0].d).sort((a, b) => Math.abs(area(b)) - Math.abs(area(a)));
+    const hole = loops.find(l => area(l) * area(loops[0]) < 0), xs = hole.map(p => p[0]), ys = hole.map(p => p[1]);
+    for (const x of [Math.min(...xs), Math.max(...xs)]) for (const y of [Math.min(...ys), Math.max(...ys)]) {
+      const d = Math.min(...hole.map(p => Math.hypot(p[0] - x, p[1] - y))) / r.stroke;
+      assert.ok(d > 0.07 && d < 0.2, `${style}: ${d.toFixed(2)}`);
+    }
+    // the ground lost to the four arcs, and nothing along the sides
+    const full = (Math.max(...xs) - Math.min(...xs)) * (Math.max(...ys) - Math.min(...ys)), lost = (full - Math.abs(area(hole))) / r.stroke ** 2;
+    assert.ok(lost > 0.02 && lost < 0.25, `${style}: ${lost.toFixed(3)}`);
+  }
+});
+
 test('columns read from the right, rows from the left', async () => {
   const side = (r) => r.glyphs.map(g => (g.cx > 250 ? 'r' : 'l') + (g.cy > 250 ? 'b' : 't')).join(' ');
   assert.equal(side(await carve('長樂未央')), 'rt rb lt lb');
