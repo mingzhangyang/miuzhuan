@@ -10,10 +10,12 @@ import { gradNoise, handField, layoutSeal, pieces, reach, strokeField } from './
 export function contour(F, w, h) {
   const N = w * h, next = new Int32Array(2 * N).fill(-1);
   const at = (x, y) => (x <= 0 || y <= 0 || x >= w - 1 || y >= h - 1 ? Math.min(F[y * w + x], -1e-3) : F[y * w + x]);
-  for (let y = 0; y < h - 1; y++) for (let x = 0; x < w - 1; x++) {
-    const a = at(x, y), b = at(x + 1, y), c = at(x + 1, y + 1), d = at(x, y + 1);
-    const code = (a > 0 ? 1 : 0) | (b > 0 ? 2 : 0) | (c > 0 ? 4 : 0) | (d > 0 ? 8 : 0);
+  const ink = new Uint8Array(N);
+  for (let y = 1; y < h - 1; y++) for (let x = 1, k = y * w + 1; x < w - 1; x++, k++) ink[k] = F[k] > 0 ? 1 : 0;
+  for (let y = 0; y < h - 1; y++) for (let x = 0, k = y * w; x < w - 1; x++, k++) {
+    const code = ink[k] | ink[k + 1] << 1 | ink[k + w + 1] << 2 | ink[k + w] << 3;
     if (!code || code === 15) continue;
+    const sum = code === 5 || code === 10 ? at(x, y) + at(x + 1, y) + at(x + 1, y + 1) + at(x, y + 1) : 0;
     // crossings: top, right, bottom, left
     const T = y * w + x, B = T + w, L = N + y * w + x, R = L + 1;
     switch (code) {
@@ -29,8 +31,8 @@ export function contour(F, w, h) {
       case 12: next[L] = R; break;
       case 13: next[T] = R; break;
       case 14: next[L] = T; break;
-      case 5: if (a + b + c + d > 0) { next[T] = R; next[B] = L; } else { next[T] = L; next[B] = R; } break;
-      default: if (a + b + c + d > 0) { next[R] = B; next[L] = T; } else { next[R] = T; next[L] = B; }
+      case 5: if (sum > 0) { next[T] = R; next[B] = L; } else { next[T] = L; next[B] = R; } break;
+      default: if (sum > 0) { next[R] = B; next[L] = T; } else { next[R] = T; next[L] = B; }
     }
   }
   const out = [];
@@ -91,7 +93,9 @@ export function carveSeal(chars, o) {
   const size = Math.ceil(Math.max(b.w, b.h) * k) + 2 * pad;
   const p = { folds: 0.3, round: 0.4, flow: 0.7, hand: 0.5, weight: 0.62, ...o, size, box: { x: pad, y: pad, w: b.w * k, h: b.h * k } };
   const X = (v) => b.x + (v - pad) / k, Y = (v) => b.y + (v - pad) / k;
-  const L = layoutSeal(list, p), { WX, WY, facet } = handField(L, p), all = pieces(L, p);
+  // nothing further from a stroke than the hand and the knife can stray matters
+  // to the outline
+  const L = layoutSeal(list, p), stray = 6 + L.S * (0.1 + 0.3 * p.hand), { WX, WY, facet } = handField(L, p), all = pieces(L, p);
   const glyphs = L.items.map((it, i) => {
     const cell = { x: X(it.cell.x), y: Y(it.cell.y), w: it.cell.w / k, h: it.cell.h / k };
     const mine = all.filter(q => q.ii === i);
@@ -99,7 +103,7 @@ export function carveSeal(chars, o) {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const q of mine) { const r = reach(q, L); x0 = Math.min(x0, r.bx0); y0 = Math.min(y0, r.by0); x1 = Math.max(x1, r.bx1); y1 = Math.max(y1, r.by1); }
     x0 = Math.max(0, Math.floor(x0)); y0 = Math.max(0, Math.floor(y0)); x1 = Math.min(size - 1, Math.ceil(x1)); y1 = Math.min(size - 1, Math.ceil(y1));
-    const win = { x0, y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }, F = strokeField(L, p, WX, WY, mine, win);
+    const win = { x0, y0, w: x1 - x0 + 1, h: y1 - y0 + 1 }, F = strokeField(L, p, WX, WY, mine, win, stray);
     for (let y = 0, q = 0; y < win.h; y++) for (let x = 0; x < win.w; x++, q++) F[q] += facet[(y + y0) * size + x + x0];
     // specks that no knife would leave
     const loops = contour(F, win.w, win.h).filter(s => Math.abs(area(s)) > 0.06 * it.w * it.w).map(s => simplify(s, 0.14));

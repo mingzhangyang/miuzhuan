@@ -44,13 +44,13 @@ export function gradNoise(seed) {
 function coarse(P, step, fn) {
   const n = Math.ceil(P / step) + 2, g = new Float32Array(n * n);
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) g[j * n + i] = fn(i * step, j * step);
-  const out = new Float32Array(P * P);
-  for (let y = 0; y < P; y++) {
-    const v = y / step, j = v | 0, fy = v - j;
-    for (let x = 0; x < P; x++) {
-      const u = x / step, i = u | 0, fx = u - i, k = j * n + i;
-      const a = g[k] + (g[k + 1] - g[k]) * fx, b = g[k + n] + (g[k + n + 1] - g[k + n]) * fx;
-      out[y * P + x] = a + (b - a) * fy;
+  const out = new Float32Array(P * P), col = new Int32Array(P), fr = new Float64Array(P);
+  for (let x = 0; x < P; x++) { col[x] = (x / step) | 0; fr[x] = x / step - col[x]; }
+  for (let y = 0, q = 0; y < P; y++) {
+    const j = col[y] * n, fy = fr[y];
+    for (let x = 0; x < P; x++, q++) {
+      const k = j + col[x], fx = fr[x], a = g[k] + (g[k + 1] - g[k]) * fx, b = g[k + n] + (g[k + n + 1] - g[k + n]) * fx;
+      out[q] = a + (b - a) * fy;
     }
   }
   return out;
@@ -400,9 +400,8 @@ export function pieces(L, o) {
 }
 
 // The box a piece's field is worked out in, and how far its centre line strays.
-export function reach(p, L) {
+export function reach(p, L, pad = 14 + L.S * 0.6) {
   let bx0, bx1, by0, by1, bend = 0;
-  const pad = 14 + L.S * 0.6;
   if (p.t === 0) {
     for (const v of p.T) bend = Math.max(bend, Math.abs(v));
     const a = p.a - Math.max(p.e0.ext, 0) - pad, b = p.b + Math.max(p.e1.ext, 0) + pad, c0 = p.c - p.s0 - pad - bend, c1 = p.c + p.s1 + pad + bend;
@@ -418,10 +417,11 @@ export function reach(p, L) {
 
 // Signed depth inside the strokes (positive inside), evaluated at warped points.
 // `win` {x0, y0, w, h} limits it to one part of the face, `list` to some pieces.
-export function strokeField(L, o, WX, WY, list = pieces(L, o), win = { x0: 0, y0: 0, w: L.P, h: L.P }) {
+// `pad`: how far around each piece to look; see reach.
+export function strokeField(L, o, WX, WY, list = pieces(L, o), win = { x0: 0, y0: 0, w: L.P, h: L.P }, pad = undefined) {
   const P = L.P, F = new Float32Array(win.w * win.h).fill(-1e3);
   for (const p of list) {
-    const { bend, ...bb } = reach(p, L);
+    const { bend, ...bb } = reach(p, L, pad);
     let { bx0, bx1, by0, by1 } = bb;
     bx0 = Math.max(win.x0, Math.floor(bx0)); by0 = Math.max(win.y0, Math.floor(by0));
     bx1 = Math.min(win.x0 + win.w - 1, Math.ceil(bx1)); by1 = Math.min(win.y0 + win.h - 1, Math.ceil(by1));
@@ -470,17 +470,37 @@ export function strokeField(L, o, WX, WY, list = pieces(L, o), win = { x0: 0, y0
   return F;
 }
 
-// How far each sample lies outside the discs of radius R[k] around the samples
-// (none where R is negative), up to `far` steps out; a large number beyond.
-function outside(R, w, h, far) {
-  const f = new Float32Array(w * h).fill(1e3);
+// How far samples lie outside the discs of radius R[k] around the samples (none
+// where R is negative), up to `far` steps out; a large number beyond. `want`
+// marks the samples to work out, all of them when it is left out.
+function outside(R, w, h, far, want) {
+  const N = w * h, f = new Float32Array(N).fill(1e3), next = new Int32Array(N + 1), sum = new Int32Array((w + 1) * (h + 1));
+  let top = 0;
+  for (let k = 0; k < N; k++) if (R[k] > top) top = R[k];
+  if (want) {
+    // the next wanted sample, and how many there are above and to the left
+    next[N] = N;
+    for (let k = N - 1; k >= 0; k--) next[k] = want[k] ? k : next[k + 1];
+    for (let y = 0, k = 0, q = w + 2; y < h; y++, q++) for (let x = 0, run = 0; x < w; x++, k++, q++) { run += want[k]; sum[q] = sum[q - w - 1] + run; }
+  }
+  // distances from the middle of a square, looked up instead of worked out
+  const M = Math.ceil(top + far), tw = 2 * M + 1, T = new Float64Array(tw * tw);
+  for (let j = -M, t = 0; j <= M; j++) for (let i = -M; i <= M; i++, t++) T[t] = Math.sqrt(i * i + j * j);
   for (let y = 0, k = 0; y < h; y++) for (let x = 0; x < w; x++, k++) {
     const v = R[k];
     if (v < 0) continue;
-    const m = Math.ceil(v + far), x0 = Math.max(0, x - m), x1 = Math.min(w - 1, x + m), y1 = Math.min(h - 1, y + m);
-    for (let j = Math.max(0, y - m); j <= y1; j++) for (let i = x0, c = j * w + x0; i <= x1; i++, c++) {
-      const d = Math.sqrt((i - x) * (i - x) + (j - y) * (j - y)) - v;
-      if (d < f[c]) f[c] = d;
+    const s = v + far, m = Math.floor(s), x0 = Math.max(0, x - m), x1 = Math.min(w - 1, x + m), y0 = Math.max(0, y - m), y1 = Math.min(h - 1, y + m);
+    const a = y0 * (w + 1), b = (y1 + 1) * (w + 1);
+    if (want && sum[b + x1 + 1] - sum[b + x0] - sum[a + x1 + 1] + sum[a + x0] === 0) continue;
+    for (let j = y0; j <= y1; j++) {
+      const o = (j - y + M) * tw - x + M - j * w;
+      if (want) {
+        const e = j * w + x1;
+        for (let c = next[j * w + x0]; c <= e; c = next[c + 1]) { const d = T[c + o] - v; if (d < f[c]) f[c] = d; }
+      } else {
+        const i = Math.sqrt(s * s - (j - y) * (j - y)) | 0, e = j * w + Math.min(w - 1, x + i);
+        for (let c = j * w + Math.max(0, x - i); c <= e; c++) { const d = T[c + o] - v; if (d < f[c]) f[c] = d; }
+      }
     }
   }
   return f;
@@ -494,31 +514,53 @@ function outside(R, w, h, far) {
 function easeCorners(F, w, h, r) {
   if (r < 1.5) return;
   const n = Math.max(1, Math.floor(r / 4)), gw = Math.ceil((w - 1) / n) + 1, gh = Math.ceil((h - 1) / n) + 1, N = gw * gh, q = r / n;
-  const R = new Float32Array(N), ink = new Uint8Array(N);
+  const V = new Float32Array(N), R = new Float32Array(N), ink = new Uint8Array(N);
   for (let y = 0, k = 0; y < gh; y++) for (let x = 0; x < gw; x++, k++) {
-    const v = F[Math.min(y * n, h - 1) * w + Math.min(x * n, w - 1)] / n;
-    ink[k] = v >= 0 ? 1 : 0; R[k] = v < 1.1 ? v : -1;           // just inside the edge
+    V[k] = F[Math.min(y * n, h - 1) * w + Math.min(x * n, w - 1)] / n;
+    ink[k] = V[k] >= 0 ? 1 : 0; R[k] = V[k] < 1.1 ? V[k] : -1;  // just inside the edge
   }
   // the distance to the ink, then the discs that fit beside it
-  const D = outside(R, gw, gh, q + 2);
+  const D = outside(R, gw, gh, q + 1.1);
   for (let k = 0; k < N; k++) R[k] = !ink[k] && D[k] >= q && D[k] < q + 1.1 ? D[k] : -1;
   for (let y = 1; y < gh - 1; y++) for (let x = 1; x < gw - 1; x++) {
     const k = y * gw + x;
     if (ink[k] || D[k] < 0.5 || D[k] >= q) continue;
     // midway between two facing edges the distance has a crest without a slope;
     // along the diagonal of a corner it still falls
-    if (Math.hypot(D[k + 1] - D[k - 1], D[k + gw] - D[k - gw]) > 1.1) continue;
+    const a = D[k + 1] - D[k - 1], b = D[k + gw] - D[k - gw];
+    if (a * a + b * b > 1.21) continue;
     for (let j = -gw; j <= gw; j += gw) for (let i = -1; i <= 1; i++) if (!ink[k + j + i]) R[k + j + i] = D[k + j + i];
   }
-  const cut = outside(R, gw, gh, 0.32 * q + 3);
-  const at = (A, c, u, v) => n * mix(mix(A[c], A[c + 1], u), mix(A[c + gw], A[c + gw + 1], u), v);
-  for (let y = 0, k = 0; y < h; y++) for (let x = 0; x < w; x++, k++) {
-    if (F[k] >= 1) continue;
-    const i = Math.min((x / n) | 0, gw - 2), j = Math.min((y / n) | 0, gh - 2), c = j * gw + i;
-    if (cut[c] === 1e3 && D[c] === 1e3) continue;                // open ground
-    // an arc in a square corner is never deeper than 0.3 r
-    const u = x / n - i, v = y / n - j, d = Math.min(at(cut, c, u, v), 0.32 * r - at(D, c, u, v));
-    if (d > F[k]) F[k] = d;
+  // Along a plain edge the disc straight across from it reaches every sample:
+  // only the others, in the corners, are worth comparing with all the discs.
+  const want = new Uint8Array(N);
+  for (let y = 1; y < gh - 1; y++) for (let x = 1; x < gw - 1; x++) {
+    const k = y * gw + x, e = ink[k] ? -V[k] : D[k], G = ink[k] ? V : D, s = ink[k] ? -1 : 1;
+    if (e >= q || e <= -1 || R[k] >= 0) continue;
+    const a = s * (G[k + 1] - G[k - 1]), b = s * (G[k + gw] - G[k - gw]), l = Math.sqrt(a * a + b * b);
+    let hit = false;
+    if (l > 0.5) for (let m = Math.ceil(q - e); m > 0 && !hit; m--) {
+      const i = Math.round(a / l * m), j = Math.round(b / l * m), c = k + j * gw + i;
+      hit = x + i >= 0 && x + i < gw && c >= 0 && c < N && R[c] >= 0 && Math.sqrt(i * i + j * j) - R[c] + e < 0.05;
+    }
+    // and the samples round it, each with the three it is interpolated from
+    if (!hit) for (let j = Math.max(0, y - 1); j < Math.min(gh, y + 3); j++) for (let i = Math.max(0, x - 1); i < Math.min(gw, x + 3); i++) want[j * gw + i] = 1;
+  }
+  const cut = outside(R, gw, gh, 0.32 * q + 2.5, want);
+  const lc = new Float64Array(gw), ld = new Float64Array(gw);
+  for (let y = 0; y < h; y++) {
+    const j = Math.min((y / n) | 0, gh - 2), v = y / n - j, g = j * gw;
+    for (let i = 0; i < gw; i++) { lc[i] = n * mix(cut[g + i], cut[g + i + gw], v); ld[i] = 0.32 * r - n * mix(D[g + i], D[g + i + gw], v); }
+    for (let i = 0; i < gw - 1; i++) {
+      if (!(want[g + i] && want[g + i + 1] && want[g + i + gw] && want[g + i + gw + 1])) continue;
+      const c0 = lc[i], c1 = (lc[i + 1] - c0) / n, d0 = ld[i], d1 = (ld[i + 1] - d0) / n;
+      // an arc in a square corner is never deeper than 0.3 r
+      for (let u = 0, k = y * w + i * n, m = i < gw - 2 ? n : w - i * n; u < m; u++, k++) {
+        if (F[k] >= 1) continue;
+        const d = Math.min(c0 + c1 * u, d0 + d1 * u);
+        if (d > F[k]) F[k] = d;
+      }
+    }
   }
 }
 
